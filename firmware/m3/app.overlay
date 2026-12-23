@@ -1,0 +1,14 @@
+/* Limit the linked application to the window exposed by this UF2 loader. */
+&code_partition {
+    reg = <0x26000 0x87000>;
+};
+&uicr {
+    /delete-property/ gpio-as-nreset;
+    /delete-property/ nfct-pins-as-gpios;
+};
+&uart0 { status = "disabled"; };
+&spi2 { status = "disabled"; };
+&i2c0 { status = "disabled"; };
+&i2c1 { status = "disabled"; };
+&adc { status = "disabled"; };
+&pwm0 { status = "disabled"; };

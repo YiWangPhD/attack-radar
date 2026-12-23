@@ -1,0 +1,101 @@
+param([ValidateRange(3,900)][int]$Samples=15, [switch]$EnterUF2, [switch]$M3, [switch]$BindM5,
+      [ValidatePattern('^(PROBE|CLEAR|SECOND|SELF [0-9]+ [0-9]+|BIND [0-9]+ [0-9]+ [0-9]+ [0-9]+)$')][string]$M4Command)
+if ($M4Command -and ($M3 -or $EnterUF2)) { throw 'Incompatible modes' }
+$ErrorActionPreference='Stop'
+$root=Split-Path $PSScriptRoot -Parent
+if ($BindM5) {
+    if ($EnterUF2 -or $M3 -or $M4Command) { throw 'Incompatible modes' }
+    $pair=Get-Content -LiteralPath "$root\.local\meters.local.json" -Raw | ConvertFrom-Json
+    $ids=foreach ($key in @($pair.A,$pair.B)) {
+        if ($key.type -ne 11 -or $key.num -notmatch '^[1-9]\d{0,4}$' -or [int]$key.num -gt 65534 -or
+            $key.tx -notmatch '^[1-9]\d{0,2}$' -or [int]$key.tx -gt 255) { throw 'Invalid meter identity' }
+        $key.num
+        $key.tx
+    }
+    if ($pair.A.num -eq $pair.B.num) { throw 'Ambiguous device numbers' }
+}
+$serial=(Get-Content "$root\.local\board.local.json" -Raw | ConvertFrom-Json).usb_serial
+if ($serial -notmatch '^[A-F0-9]{16}$') { throw 'Invalid board ID' }
+function Find-RadarLoader {
+    $disks=@(Get-CimInstance Win32_DiskDrive -Filter "InterfaceType='USB'" | Where-Object {
+        $_.PNPDeviceID -match "VEN_ADAFRUIT&PROD_NRF_UF2.*&${serial}&0$"
+    })
+    if ($disks.Count -ne 1) { return }
+    $part=@(Get-CimAssociatedInstance -InputObject $disks[0] -Association Win32_DiskDriveToDiskPartition)
+    if ($part.Count -ne 1) { return }
+    $vol=@(Get-CimAssociatedInstance -InputObject $part[0] -Association Win32_LogicalDiskToPartition)
+    if ($vol.Count -ne 1 -or $vol[0].VolumeName -ne 'NICENANO') { return }
+    $info=Get-Content -LiteralPath ($vol[0].DeviceID+'\INFO_UF2.TXT') -Raw -ErrorAction SilentlyContinue
+    if ($info -match 'Board-ID: nRF52840-nicenano\s') { return $vol[0].DeviceID }
+}
+if ($EnterUF2) {
+    $drive=Find-RadarLoader
+    if ($drive) { "Already in UF2 mode: $drive NICENANO"; return }
+}
+$ports=@(Get-PnpDevice -PresentOnly -Class Ports | Where-Object {
+    $_.InstanceId -like 'USB\VID_2FE3&PID_0004&MI_00\*' -and
+    (Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Parent).Data -eq "USB\VID_2FE3&PID_0004\$serial"
+})
+if ($ports.Count -ne 1 -or $ports[0].FriendlyName -notmatch '\((COM\d+)\)') { throw 'No unique application port' }
+$port=[IO.Ports.SerialPort]::new($Matches[1],115200)
+$port.ReadTimeout=4000
+$port.WriteTimeout=1000
+$port.DtrEnable=$true
+$previous=$null
+try {
+    $port.Open()
+    for ($i=0; $i -lt $Samples; $i++) {
+        do {
+            $msg=$port.ReadLine().Trim()
+        } while ($i -eq 0 -and $msg -match '^\*\*\* (Booting|Using) .*\*\*\*$')
+        if ($msg -notmatch '^AR (M0\.2|M3|M4|M5) part=52840 id=([a-f0-9]{16}) vtor=00026000 seq=(\d+) ms=(\d+)(.*)$') { throw 'Unexpected device heartbeat' }
+        $version=$Matches[1]
+        $id=$Matches[2]
+        $seq=[long]$Matches[3]
+        $ms=[long]$Matches[4]
+        $extra=$Matches[5]
+        if ($M3 -and $version -ne 'M3') { throw 'M3 firmware expected' }
+        if ($M4Command -and $version -ne 'M4') { throw 'M4 firmware expected' }
+        if ($version -eq 'M5') {
+            if ($extra -notmatch '^ mode=(COEX|DEMO|LIVE) ant=\d+ state=\d+ ok=[01] ble=-?\d+ sid=[1-9]\d* bound=[01] link=[01] sub=[01] sent=\d+ err=\d+ ch=\d/\d counts=-?\d+/-?\d+/-?\d+$') { throw 'Invalid M5 status' }
+        } elseif ($version -eq 'M4') {
+            if ($extra -notmatch '^ ant=(\d+) state=(\d+) ok=([01]) sid=([1-9]\d*) bound=[01]( |$)') { throw 'Invalid M4 status' }
+            if ($M4Command -and $Matches[3] -ne '1') { throw 'ANT scan not healthy' }
+        } elseif ($version -eq 'M3') {
+            if ($extra -notmatch '^ ble=(-?\d+) sid=([1-9]\d*) sub=[01] sent=\d+ err=\d+$') { throw 'Unexpected M3 status' }
+            if (!$EnterUF2 -and $Matches[1] -ne '0') { throw 'BLE startup failed' }
+        } elseif ($extra) { throw 'Unexpected M0 status' }
+        if ($id -ne $serial) { throw 'Chip identity mismatch' }
+        if ($null -ne $previous -and ($seq -ne $previous+1 -or $id -ne $lastId -or $ms -le $lastMs -or $ms-$lastMs -gt 1500)) { throw 'Discontinuous heartbeat' }
+        $previous=$seq
+        $lastMs=$ms
+        $lastId=$id
+        if ($M4Command -and $i -eq 0) { $port.WriteLine($M4Command) }
+        if ($BindM5) {
+            if ($version -ne 'M5' -or $extra -notmatch '^ mode=LIVE ant=0 state=2 ok=1 ble=0 sid=([1-9]\d*) bound=([01]) ') {
+                throw 'Healthy M5 LIVE required'
+            }
+            if ($i -eq 0) {
+                if ($Matches[2] -ne '0') { throw 'Already bound. Restart before rebinding.' }
+                $bindSession=$Matches[1]
+                $port.WriteLine('BIND '+($ids -join ' '))
+            } elseif ($Matches[1] -ne $bindSession -or $Matches[2] -ne '1' -or $extra -notmatch ' ch=[23]/[23] ') {
+                throw 'M5 pair not confirmed'
+            }
+        }
+        $msg
+    }
+    if ($EnterUF2) {
+        $port.WriteLine('AR-M0-ENTER-UF2')
+        try { $port.ReadLine().Trim() } catch { Write-Warning 'Checking USB after disconnect' }
+    }
+} finally { $port.Dispose() }
+if ($EnterUF2) {
+    $deadline=[DateTime]::UtcNow.AddSeconds(25)
+    do {
+        Start-Sleep -Milliseconds 500
+        $drive=Find-RadarLoader
+        if ($drive) { "Attack Radar UF2 verified: $drive NICENANO"; return }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'Timed out waiting for the matching UF2 volume'
+}

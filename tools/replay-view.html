@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Attack Radar · M1 回放</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0c151e;color:#e7edf0;font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:980px;margin:auto;padding:32px 4%}header,.bar,.stats{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between}h1{margin:0;font-size:26px}small,label,th,.hint{color:#abc1ce;font-size:14px}b{color:#65e8c3}section{background:#142430;padding:20px;border-radius:12px;margin-top:18px}
+button,select{background:#20394a;color:inherit;border:1px solid #425c6d;padding:8px 14px;border-radius:7px;font:inherit;cursor:pointer}
+button:hover{background:#305269}#play{background:#65e8c3;color:#0c151e;font-weight:700}
+#track{display:flex;gap:1px;height:55px;margin:18px 0 4px}#track i{flex:1;background:#377769;cursor:pointer;border-radius:2px}
+#track i.active{outline:2px solid white;z-index:1}#track i.bad{background:#f4ac58}#track i.pause{background:#8495b0}
+input{width:100%;margin:0;accent-color:#65e8c3}#time{font-size:21px}.right{margin-left:auto}
+.stats div{flex:1;min-width:90px}.stats strong{font-size:26px;display:block}table{border-collapse:collapse;text-align:right;width:100%;white-space:nowrap}td,th{padding:8px;border-bottom:1px solid #29414f}td:first-child,th:first-child{text-align:left}#note{margin:12px 0 0;color:#f8c783}.scroll{overflow:auto}p{margin:8px 0}h2{font-size:16px;margin:0 0 12px}
+</style>
+<main>
+<header><h1>Attack Radar <b> / DEMO</b></h1><label>模拟规模 <select id="profile" aria-label="模拟规模"><option>0</option><option>1</option><option selected>2</option><option>20</option></select> 路</label></header>
+<p class="hint">M1 · 100 秒合成骑行 · 数据来自本地协议回放</p>
+<section><div class="bar"><button id="play">播放</button><button id="prev" aria-label="上一秒">−1 秒</button><button id="next" aria-label="下一秒">+1 秒</button><b id="time" class="right"></b></div>
+<div id="track"></div><input id="slider" type="range" min="1" max="100" value="1" aria-label="回放秒数">
+<div class="bar"><small>1 秒</small><small class="right">绿色 正常　橙色 缺测或异常　灰色 暂停</small><small class="right">100 秒</small></div>
+<p id="note"></p></section>
+<section><div class="stats" id="stats"></div><p id="meta" class="hint"></p></section>
+<section><h2>Garmin 本人数据</h2><div id="native" class="bar"></div></section>
+<section><h2>板端功率源</h2><div class="scroll"><table><thead><tr><th>编号</th><th>角色</th><th>可见</th><th>W</th><th>rpm</th><th>dBm</th><th>功率年龄</th><th>收包 / 新测量</th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="hint">-- 表示未知。数值 0 表示真实零值。可见窗口为 3 秒，设备数不等于人数。</p></section>
+</main>
+<script>
+const data=__DEMO_DATA__;
+const $=id=>document.getElementById(id);
+const states={ok:'正常',gap:'快照缺失',expired:'远端过期',disconnected:'蓝牙断开',paused:'暂停',degraded:'扫描停止'};
+const actions={reverse:'分片逆序',retransmit:'通知重复',repeat_measurement:'测量事件重发',zero:'滑行零瓦',invalid_cadence:'无效踏频，保留未过期的上次读数',no_measurement:'没有新测量',information:'信息页只更新可见性和信号',quiet:'末路停止发包',replace:'P03 替换 P02，旧源按可见窗口退出',drop:'丢弃末片',paused:'活动暂停',disconnect:'本人流继续',scan_stopped:'计数未知',queue:'模拟排队延迟',no_hr:'本人心率缺失',reboot:'新会话',late:'迟到的旧测量',unconfirmed:'过滤未确认的设备'};
+let timer=null;
+const show=x=>x??'--';
+function render(t){
+ const profile=$('profile').value, ride=data[profile];
+ t=Math.max(1,Math.min(ride.length,t));
+ $('slider').value=t;
+ const [action,n,o]=ride[t-1], me=o.self;
+ $('time').textContent=t+' / '+ride.length+' 秒';
+ $('track').innerHTML=ride.map(([, ,v],i)=>'<i title="'+(i+1)+' 秒 · '+states[v.state]+'" class="'+(v.state==='ok'?'':v.state==='paused'?'pause':'bad')+(i===t-1?' active':'')+'"></i>').join('');
+ const hint=(action==='replace'&&profile!=='2')||(!Number(profile)&&['zero','quiet','invalid_cadence','information','late','repeat_measurement','no_measurement'].includes(action))?'':actions[action];
+ $('note').textContent=[states[o.state],hint,o.seq_gap?'跳过 '+o.seq_gap+' 帧':''].filter(Boolean).join(' · ');
+ $('stats').innerHTML=[['可见源',o.visible_count],['其他源',o.peer_count],['有效功率源',o.power_valid_count],['收到通知',n],['对齐误差 ms',o.alignment_error_ms]].map(([k,v])=>'<div><small>'+k+'</small><strong>'+show(v)+'</strong></div>').join('');
+ $('meta').textContent='会话 '+show(o.session_id)+'　序号 '+show(o.seq)+'　板钟 '+show(o.board_ms)+' ms　到达残差 '+show(o.residual_ms)+' ms';
+ $('native').textContent=[(me.speed_mps*3.6).toFixed(1)+' km/h',show(me.hr_bpm)+' bpm',me.hr_zone?'Z'+me.hr_zone:'--',me.power_w+' W',me.cadence_rpm+' rpm'].join('　');
+ $('rows').innerHTML=o.sources.map(r=>'<tr>'+['P'+String(r.source_id).padStart(2,'0'),{self:'本人',peer:'其他',unknown:'未知'}[r.role],r.visible?'是':'否',r.power_w,r.cadence_rpm,r.rssi_dbm,r.ages[1]==null?'--':(r.ages[1]/10).toFixed(1)+' s',r.rx_count+' / '+r.sample_count].map(v=>'<td>'+show(v)+'</td>').join('')+'</tr>').join('')||'<tr><td colspan="8">'+(o.visible_count===0?'当前无可见源':'当前无可用快照')+'</td></tr>';
+ if(t===ride.length)stopPlay();
+}
+function stopPlay(){clearInterval(timer);timer=null;$('play').textContent='播放'}
+const current=()=>Number($('slider').value);
+$('track').onclick=e=>{const i=Array.from($('track').children).indexOf(e.target);if(i>=0)render(i+1)};
+$('slider').oninput=$('profile').onchange=()=>render(current());
+$('prev').onclick=()=>render(current()-1);
+$('next').onclick=()=>render(current()+1);
+$('play').onclick=()=>{if(timer)return stopPlay();if(current()===100)render(1);$('play').textContent='暂停播放';timer=setInterval(()=>render(current()+1),1000)};
+render(1);
+</script></html>

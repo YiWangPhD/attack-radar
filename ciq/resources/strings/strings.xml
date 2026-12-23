@@ -1,0 +1,24 @@
+<strings>
+  <string id="AppName">Attack Radar</string>
+  <string id="Speed">Speed</string>
+  <string id="Heart">Heart rate</string>
+  <string id="Zone">Zone</string>
+  <string id="Power">Power</string>
+  <string id="Cadence">Cadence</string>
+  <string id="Ready">Ready</string>
+  <string id="Stopped">Stopped</string>
+  <string id="Paused">Paused</string>
+  <string id="Riding">Riding</string>
+  <string id="Biking">Bike</string>
+  <string id="Generic">General</string>
+  <string id="Other">Other</string>
+  <string id="MissingHr">No HR</string>
+  <string id="MissingZones">No zones</string>
+  <string id="Below">Below</string>
+  <string id="Above">Above</string>
+  <string id="Error">Profile</string>
+  <string id="Full">Full page</string>
+  <string id="Unknown">--</string>
+  <string id="BridgeName">Attack Radar M3</string>
+  <string id="M5Name">Attack Radar M5</string>
+</strings>

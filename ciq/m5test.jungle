@@ -1,0 +1,2 @@
+project.manifest = m5.xml
+base.sourcePath = source;demo;m5;m3;tests;m3tests;../build/m3-host;m5tests;../build/m5-host

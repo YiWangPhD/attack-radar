@@ -1,0 +1,23 @@
+{
+  "seconds": 100,
+  "profiles": [0, 1, 2, 20],
+  "start_session": 7,
+  "start_seq": 65530,
+  "start_event": 250,
+  "edge_offset_ms": 39000,
+  "zones": [95, 115, 135, 155, 175, 195],
+  "events": {
+    "4": "reverse", "5": "retransmit", "6": "repeat_measurement",
+    "9": "zero", "10": "invalid_cadence", "11": "no_measurement",
+    "12": "information", "13": "information",
+    "15": "quiet", "16": "quiet", "17": "quiet", "18": "quiet",
+    "23": "replace", "24": "replace", "25": "replace", "26": "replace",
+    "27": "replace", "28": "replace", "29": "replace", "30": "replace",
+    "35": "drop", "36": "drop", "37": "drop",
+    "41": "paused", "42": "paused",
+    "48": "disconnect", "49": "disconnect", "50": "disconnect",
+    "56": "scan_stopped", "60": "queue", "64": "no_hr",
+    "70": "reboot", "75": "late", "80": "unconfirmed",
+    "85": "reverse", "90": "retransmit"
+  }
+}

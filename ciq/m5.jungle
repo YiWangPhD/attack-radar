@@ -1,0 +1,2 @@
+project.manifest = m5.xml
+base.sourcePath = source;live;m5;m3

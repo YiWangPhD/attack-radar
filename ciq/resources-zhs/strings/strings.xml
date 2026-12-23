@@ -1,0 +1,24 @@
+<strings>
+  <string id="AppName">Attack Radar</string>
+  <string id="Speed">速度</string>
+  <string id="Heart">心率</string>
+  <string id="Zone">区间</string>
+  <string id="Power">功率</string>
+  <string id="Cadence">踏频</string>
+  <string id="Ready">就绪</string>
+  <string id="Stopped">已停止</string>
+  <string id="Paused">暂停</string>
+  <string id="Riding">骑行中</string>
+  <string id="Biking">骑行</string>
+  <string id="Generic">通用</string>
+  <string id="Other">其他</string>
+  <string id="MissingHr">无心率</string>
+  <string id="MissingZones">无分区</string>
+  <string id="Below">低于</string>
+  <string id="Above">高于</string>
+  <string id="Error">读取失败</string>
+  <string id="Full">请用全屏</string>
+  <string id="Unknown">--</string>
+  <string id="BridgeName">Attack Radar M3</string>
+  <string id="M5Name">Attack Radar M5</string>
+</strings>

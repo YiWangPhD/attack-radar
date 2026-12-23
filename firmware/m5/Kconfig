@@ -1,0 +1,12 @@
+mainmenu "Attack Radar M5"
+choice RADAR_SOURCE
+    prompt "Receiver mode"
+    default RADAR_COEX
+config RADAR_COEX
+    bool "ANT search and simulated snapshots"
+config RADAR_LIVE
+    bool "ANT with USB-bound pair"
+config RADAR_DEMO
+    bool "Simulation without ANT search"
+endchoice
+source "Kconfig.zephyr"

@@ -1,0 +1,2 @@
+project.manifest = m3.xml
+base.sourcePath = source;demo;m3config;m3;tests;m3tests;../build/m3-host
