@@ -156,6 +156,8 @@ function demoFour(logger) {
     Test.assert(rows[70]==3 && rows[98]==4 && raw.size()==70);
     Test.assert(field.demoName(1,55).equals(field.demoName(1,55)));
     for (var i=1;i<=4;i++) {
+        var badge=field.demoName(i,55);
+        Test.assert(badge.getWidth()==56 && badge.getHeight()==43);
         for (var j=i+1;j<=4;j++) {
             Test.assert(!field.demoName(i,55).equals(field.demoName(j,55)));
         }

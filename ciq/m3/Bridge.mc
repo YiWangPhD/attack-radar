@@ -128,7 +128,7 @@ class BridgeField extends RadarField {
         dc.fillRectangle(0,top,dc.getWidth(),r-1);
         tableLine(dc,top+r/2,r-2,cells,fg);
     }
-    // Embedded Chinese labels also work on devices without CJK system fonts.
+    // Each transparent badge contains the avatar and its Chinese character.
     var aliases=[Rez.Drawables.Nick0,Rez.Drawables.Nick1,Rez.Drawables.Nick2,Rez.Drawables.Nick3];
     var labels as Array = new [4];
     function demoName(id,sid) {
@@ -169,7 +169,9 @@ class BridgeField extends RadarField {
             if (named) { cells[0]=""; }
             drawRow(dc,band+(2+k)*r,r,cells,bg,Graphics.COLOR_BLACK);
             if (named) {
-                dc.drawBitmap((w*edges[1]/100-52)/2,band+(2+k)*r+(r-34)/2,demoName(b[i],f.sid));
+                var badge=demoName(b[i],f.sid);
+                dc.drawBitmap((w*edges[1]/100-badge.getWidth())/2,
+                    band+(2+k)*r+(r-badge.getHeight())/2,badge);
             }
         }
         // Keep the last band available for event messages.

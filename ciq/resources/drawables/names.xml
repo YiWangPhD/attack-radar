@@ -1,1 +1,6 @@
-<drawables><bitmap id="Nick0" filename="alias0.png"/><bitmap id="Nick1" filename="alias1.png"/><bitmap id="Nick2" filename="alias2.png"/><bitmap id="Nick3" filename="alias3.png"/></drawables>
+<drawables>
+    <bitmap id="Nick0" filename="../../../assets/edge840-riders/id-56x43/sangbiao.png"/>
+    <bitmap id="Nick1" filename="../../../assets/edge840-riders/id-56x43/pangzi.png"/>
+    <bitmap id="Nick2" filename="../../../assets/edge840-riders/id-56x43/xiuxian.png"/>
+    <bitmap id="Nick3" filename="../../../assets/edge840-riders/id-56x43/xilun.png"/>
+</drawables>
