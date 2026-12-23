@@ -18,7 +18,7 @@ class _Config:
     max_gap_s: int = 2
     plateau_s: int = 45   # zero disables plateau rearming
     plateau_spread: float = 0.12
-    # Coverage in valid one-second buckets. Power always requires 3/3.
+    # Coverage in valid one-second buckets. Published short-window power needs 3/3.
     min_p60: int = 54
     min_c60: int = 45
     min_c3: int = 2
@@ -61,13 +61,20 @@ class _Config:
 
 @dataclass(slots=True)
 class _Peer:
-    samples: deque = field(default_factory=lambda: deque(maxlen=63))
+    # Sixty baseline slots and up to nine slots for a decaying opening effort.
+    # The public power/cadence features still read at most the most recent 63 slots.
+    samples: deque = field(default_factory=lambda: deque(maxlen=69))
     latest: dict | None = None
     episode: int | None = None
     confirmed: bool = False
     release_w: float = 0.0
     low_run: int = 0
     elapsed: int = 0
+    # A confirmed plateau may be followed by one distinct, higher effort.
+    step_level: float | None = None
+    step_hint: bool = False
+    source_run: int = 0
+    dropout_hint: bool = False
 
 
 def _finite_number(v):
@@ -89,6 +96,15 @@ def _bucket(source, i):
         return total / count
     except OverflowError:
         return None
+
+
+def _empty_power_bucket(source):
+    """Distinguish an explicitly empty power bucket from a malformed row."""
+    try:
+        total, count = source["sums"][0], source["counts"][0]
+    except (KeyError, TypeError, IndexError):
+        return False
+    return type(count) is int and count == 0 and _finite_number(total) and total == 0
 
 
 def _mean(values, required):
@@ -179,6 +195,187 @@ def _candidate(p, width, cfg):
     return None
 
 
+def _opening_power_shape(history):
+    """Return an abrupt measured launch and its maintained fade, if present."""
+    before, effort = history[:3], history[3:]
+    if len(effort) < 6 or None in history:
+        return None
+    first, second, third = effort[:3]
+    cruise = median(before)
+    level = median(effort[:3])
+    gain = level - cruise
+    if (gain <= 0 or first < level - max(6, .06 * gain)
+            or first < second < third or first - max(before) < max(90, .80 * gain)):
+        return None
+
+    # Check two adjacent windows. A single low bucket cannot establish a fade.
+    settled = effort[-4:]
+    if (min(settled) < cruise + max(40, .45 * gain)
+            or max(settled) - min(settled) > max(35, .30 * gain)):
+        return None
+    late = max(median(settled[:3]), median(settled[1:]))
+    # The original surge need not have a pronounced peak in all three
+    # buckets. The drop from the first-second excess still needs to persist across both windows.
+    if max(level, first - .08 * gain) - late < max(12, .12 * gain):
+        return None
+    return effort[:3]
+
+
+def _opening_power(p, cadence, cfg):
+    """Nominate a near-threshold opening with power corroboration and no cadence."""
+    for width in range(6, 10):
+        if len(p) < cfg.baseline_s + width:
+            break
+        if any(v is not None for v in cadence[-width-3:]):
+            break
+        high = _opening_power_shape(p[-width-3:])
+        if high is None:
+            continue
+        ref = _reference(p, width, cfg)
+        if ref is None:
+            continue
+        jump = _jump(ref, cfg)
+        average, _ = _mean(high, 3)
+        if (high[0] >= ref + .90 * jump
+                and min(average, median(high)) >= ref + .88 * jump
+                and min(high) >= ref + cfg.sample_fraction * jump):
+            return ref
+    return None
+
+
+def _transition(p, ref, cfg):
+    """Do not mix a normal elevated pull and the next sharp step in one vote."""
+    for lag in (1, 2):
+        # The higher effort still needs its own third measured sample.
+        before = p[-lag-2:-lag]
+        if None in before:
+            continue
+        if (min(before) >= ref + cfg.sample_fraction * _jump(ref, cfg)
+                and p[-lag] - max(before) >= _jump(max(before), cfg)):
+            return True
+    return False
+
+
+def _second_step(peer, p, base, cfg, width):
+    """An early indication requires two fresh highs, confirmation always three."""
+    if base is None or peer.step_level is None or peer.elapsed < width or None in p[-width:]:
+        return False
+    before = [v for v in p[-width-5:-width] if v is not None][-3:]
+    if len(before) < 3 or min(before) < cfg.min_baseline_w:
+        return False
+    high = p[-width:]
+    if high[0] - max(before) < cfg.sample_fraction * _jump(max(before), cfg):
+        return False
+    ref = _reference(p, width, cfg)
+    if ref is None:
+        return False
+    if max(before) <= peer.release_w:
+        # A rider who has just pulled off must clear the old high as well.
+        return (None not in p[-width-3:-width] and min(high) >= peer.step_level + max(40, .18 * peer.step_level)
+                and _candidate(p, width, cfg) is not None)
+    if min(before) <= peer.release_w:
+        return False
+    # Apply the usual jump size relative to cruising power on top of the
+    # measured plateau. Recovery still uses the original lower threshold.
+    level = max(peer.step_level, median(before))
+    jump = _jump(base, cfg)
+    if width == 2:
+        return min(high) >= max(level, ref) + jump
+    avg, _ = _mean(high, 3)
+    return (min(high) >= max(level, ref) + cfg.sample_fraction * jump
+            and min(avg, median(high)) >= level + jump)
+
+
+def _cadence_recovery(cadence, span, recovered):
+    """Require an observed spin-up and continued cadence above pre-pull cruise."""
+    if cadence is None or len(cadence) < span + 15:
+        return False
+    leading = cadence[-span-2:-span]
+    lift = cadence[-span]
+    tail = cadence[-recovered:]
+    if any(v is None or not 0 < v <= 254 for v in (*leading, lift, *tail)):
+        return False
+    before = [v for v in cadence[-span-20:-span-7] if v is not None and 0 < v <= 254]
+    if len(before) < 7:
+        return False
+    cruise = median(before)
+    return (lift >= max(leading) + 6
+            and min(tail) >= cruise + 5)
+
+
+def _dropout_edge(power, measured, cadence=None):
+    """Return a measured reacceleration across a source dropout."""
+    recovered = measured - 1
+    if len(power) < measured + 3 or power[-measured] is not None or None in power[-recovered:]:
+        return None
+    for gap in (1, 2):
+        span = measured + gap
+        if len(power) < span + 2:
+            continue
+        prior = power[-span-2:-span]
+        first = power[-span]
+        if None in prior or first is None or any(w is not None for w in power[-span+1:-recovered]):
+            continue
+        pull = max(prior)
+        if min(prior) < 50 or pull - min(prior) > max(35, .18 * pull):
+            continue
+        if first < pull + max(90, .32 * pull):
+            continue
+        following = power[-recovered:]
+        lowest = min(following)
+        if lowest < pull + max(20, .07 * pull) and (
+            lowest < pull + max(6, .02 * pull)
+            or not _cadence_recovery(cadence, span, recovered)
+        ):
+            continue
+        return span, min(prior), (first, *following)
+    return None
+
+
+def _prepull_cruise(history, cfg):
+    """Find steady power before the pull, outside its recent high buckets."""
+    samples = [w for w in history[-20:-7] if w is not None]
+    if len(samples) < 10 or min(samples) < cfg.idle_w:
+        return None
+    level = median(samples)
+    # Demand persistent cruising across the interval; a single favorable
+    # trough or a lower slope does not substitute for the long baseline.
+    if level < cfg.min_baseline_w or sum(
+        abs(w - level) <= cfg.plateau_spread * level for w in samples
+    ) < 10:
+        return None
+    return level
+
+
+def _dropout_effort(peer, power, cadence, cfg, measured):
+    found = _dropout_edge(power, measured, cadence)
+    if found is None:
+        return None
+    span, pull, high = found
+    if span - measured > cfg.max_gap_s or peer.source_run < span + 2:
+        return None
+    if _reference(power, span, cfg) is None:
+        return None
+    history = power[-60-span:-span]
+    cruise, _ = _mean(history, 1)
+    if pull < cruise + max(40, .18 * cruise):
+        return None
+    gain = _jump(cruise, cfg)
+    lowest = min(high)
+    if lowest < cruise + gain:
+        # The long average can include earlier pulls. Below its full jump
+        # threshold, require the usual minimum per-bucket gain to it,
+        # the full gain over steady pre-pull power, and measured cadence
+        # corroborating both the launch and the recovery.
+        if (lowest < cruise + cfg.sample_fraction * gain
+                or not _cadence_recovery(cadence, span, measured - 1)):
+            return None
+        local = _prepull_cruise(history, cfg)
+        if local is None or lowest < local + _jump(local, cfg):
+            return None
+    return cruise
+
+
 def _settled(peer, cfg):
     n = cfg.plateau_s
     if not n or peer.elapsed < n:
@@ -266,8 +463,8 @@ class DetectorV2:
 
     def _break_stream(self):
         self._context = None
-        self._last = None             # last accepted healthy sequence number
-        self._pending = 0             # gap slots already inserted since _last
+        self._last = None             # healthy anchor, then numbered cursor after a long gap
+        self._pending = 0             # inserted slots, capped at max_gap_s + 1
         self._numbered = 0            # last explicitly closed gap relative to _last
         self._peers = {}
 
@@ -286,7 +483,7 @@ class DetectorV2:
         else:
             for peer in self._peers.values():
                 for _ in range(slots - self._pending):
-                    self._step(peer, (None, None))
+                    self._step(peer, (None, None), source_bucket=False)
         self._pending = min(slots, self._cfg.max_gap_s + 1)
 
     def _gap(self, obs):
@@ -303,30 +500,85 @@ class DetectorV2:
                 self._miss(distance)
         else:
             self._break_stream()
+            return
 
-    def _step(self, peer, sample):
+        # No power history survives a long gap. Continue validating sequence
+        # numbers against the last accepted one, even across multiple wraps.
+        # Anonymous slots alone never advance the sequence cursor.
+        if self._pending > self._cfg.max_gap_s and self._numbered:
+            self._last = (self._last + self._numbered) % 65536
+            self._numbered = 0
+
+    def _step(self, peer, sample, source_bucket=True):
         cfg = self._cfg
         peer.samples.append(sample)
+        peer.source_run = min(peer.source_run + 1, 7) if source_bucket else 0
+        had_dropout_hint = peer.dropout_hint
+        peer.dropout_hint = False
         was_locked = peer.confirmed
         _advance_episode(peer, sample[0], cfg)
         if len(peer.samples) <= cfg.baseline_s:
             return None
-        p, c = zip(*peer.samples)
+        powers, cadences = zip(*peer.samples)
+        p, c = powers[-63:], cadences[-63:]
         f = _features(p, c, cfg)
         if len(p) >= cfg.baseline_s + 3:
             peer.latest = f
-        if was_locked or p[-1] is None:
+        if (p[-1] is not None and peer.source_run >= 5
+                and (not was_locked or (peer.confirmed and peer.step_level is not None))):
+            ref = _dropout_effort(peer, powers, cadences, cfg, 3)
+            if ref is not None:
+                # Three measured efforts are independent of the earlier pull.
+                if not had_dropout_hint:
+                    peer.episode = None
+                if not was_locked:
+                    peer.release_w = ref + cfg.release_fraction * _jump(ref, cfg)
+                peer.confirmed = True
+                peer.step_level = None
+                peer.step_hint = False
+                peer.elapsed = peer.low_run = 0
+                return "attack", ["power_surge", "second_step", "dropout_recovery"], f.copy()
+            if (cfg.enable_hints and (not was_locked or not peer.step_hint)
+                    and _dropout_effort(peer, powers, cadences, cfg, 2) is not None):
+                peer.episode = None
+                peer.dropout_hint = True
+                if was_locked:
+                    peer.step_hint = True
+                return "attack_hint", ["power_surge", "second_step", "dropout_recovery"], f.copy()
+        if was_locked:
+            if not peer.confirmed:
+                return None
+            # Keep the original lock and recovery threshold through a speculative
+            # hint. Allocate one new ID and never chain repeated upgrades.
+            if _second_step(peer, p, f["p60_w"], cfg, 3):
+                if not peer.step_hint:
+                    peer.episode = None
+                peer.step_level = None
+                peer.elapsed = peer.low_run = 0
+                return "attack", ["power_surge", "sustained_3s", "second_step"], f.copy()
+            if (cfg.enable_hints and not peer.step_hint
+                    and _second_step(peer, p, f["p60_w"], cfg, 2)):
+                peer.episode = None
+                peer.step_hint = True
+                return "attack_hint", ["power_surge", "early_2s", "second_step"], f.copy()
+            return None
+        if p[-1] is None:
             return None
 
         # Confirmation never depends on a hint. If both tests first qualify
         # now, emit only the stronger signal.
         ref = _candidate(p, 3, cfg)
         if ref is not None:
+            if _transition(p, ref, cfg):
+                return None
             kind = "attack"
             reasons = ["power_surge", "sustained_3s"]
             if (f["dc_rpm"] is not None and f["c60_rpm"] > 0
                     and f["dc_rpm"] >= cfg.cadence_gain_rpm):
                 reasons.append("cadence_rise")
+        elif c[-1] is None and (ref := _opening_power(powers, cadences, cfg)) is not None:
+            kind = "attack"
+            reasons = ["power_surge", "sustained_3s", "opening_power_only"]
         elif peer.episode is None and f["p60_w"] is not None:
             ref = _candidate(p, cfg.hint_s, cfg)
             if ref is None:
@@ -339,6 +591,8 @@ class DetectorV2:
             reasons.append("partial_window")
         peer.release_w = ref + cfg.release_fraction * _jump(ref, cfg)
         peer.confirmed = kind == "attack"
+        peer.step_level = f["p3_w"] if peer.confirmed else None
+        peer.step_hint = False
         peer.elapsed = peer.low_run = 0
         return kind, reasons, f.copy()
 
@@ -372,7 +626,9 @@ class DetectorV2:
             if key not in self._peers:
                 self._peers[key] = _Peer()
             peer, src = self._peers[key], sources[key]
-            result = self._step(peer, (_bucket(src, 0), _bucket(src, 1)))
+            power = _bucket(src, 0)
+            result = self._step(peer, (power, _bucket(src, 1)),
+                                source_bucket=power is not None or _empty_power_bucket(src))
             if result is None:
                 continue
             kind, reasons, f = result

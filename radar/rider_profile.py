@@ -38,6 +38,20 @@ def _config(config):
     return values
 
 
+def _gap_cursor(obs, previous):
+    """Return (deliver gap, new sequence) for this session and mode."""
+    seq = obs.get("seq")
+    if type(seq) is not int or not 0 <= seq < 65536:
+        return True, previous
+    if previous is None or 1 <= (seq - previous) % 65536 <= 32767:
+        return True, seq
+    # A stale number cannot move the cursor. Explicit loss of trust still
+    # invalidates the profile, even when the same slot was already closed.
+    distrust = (obs.get("truncated") is True
+                or obs.get("self_binding") not in (None, "confirmed"))
+    return distrust, previous
+
+
 def _metric(row, i):
     """Only this bucket's sum and count, never the cached latest values."""
     try:
@@ -356,11 +370,10 @@ class RiderProfiler:
                                         "degraded") else "untrusted_frame"
             # A connection status may reuse the last packet's seq. Never
             # suppress an explicit interruption as a duplicate measurement.
-            if reason == "gap" and obs.get("self_binding") in (None, "confirmed"):
-                if seq is not None:
-                    if self._seq is not None and not 1 <= (seq - self._seq) % 65536 <= 32767:
-                        return changes
-                    self._seq = seq
+            if reason == "gap":
+                deliver, self._seq = _gap_cursor(obs, self._seq)
+                if not deliver:
+                    return changes
             else:
                 self._seq = None
             return changes + self._clear(reason, seq, tick)

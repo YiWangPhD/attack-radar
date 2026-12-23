@@ -1,7 +1,8 @@
-"""Offline joint replay. Raw evidence streams are not final rider alerts."""
+"""Offline joint replay. Use --alerts to show unified rider alerts."""
 import argparse
 import json
 from contextlib import nullcontext
+from copy import deepcopy
 from pathlib import Path
 
 from .attack import Detector
@@ -31,6 +32,7 @@ class Pipeline:
 
 
 def analyze_rows(rows):
+    """Yield a detached snapshot per second, even when the producer reuses its buffers."""
     pipe = Pipeline()
     for second, row in enumerate(rows, 1):
         if row["second"] != second:
@@ -38,7 +40,22 @@ def analyze_rows(rows):
         obs = row["observation"]
         if obs.get("mode") not in ("demo", None):
             raise ValueError("Only DEMO traces supported")
-        yield dict(second=second, observation=obs, signals=pipe.update(obs))
+        yield dict(second=second, observation=deepcopy(obs), signals=pipe.update(obs))
+
+
+def alert_rows(rows):
+    """Apply the evaluator's session, gap and duplicate rules to the same stream."""
+    from itertools import tee
+    from .evaluate import _replay
+    from .decision import DecisionEngine
+    from .rotation import RotationDetector
+
+    # Keep only the current input. The evaluator emits one frame per scheduled row.
+    inputs, originals = tee(rows)
+    frames = _replay(inputs, DecisionEngine, RotationDetector, Pipeline)
+    for frame, original in zip(frames, originals, strict=True):
+        yield dict(second=frame.second, observation=deepcopy(original["observation"]), signals=frame.signals,
+                   rotation=frame.rotation, alerts=frame.alerts)
 
 
 def observations(path):
@@ -55,6 +72,8 @@ def main():
     src.add_argument("--observations", type=Path, help="Simulator observation JSONL")
     src.add_argument("--attack-demo", action="store_true")
     parser.add_argument("--peers", type=int)
+    parser.add_argument("--alerts", action="store_true",
+                        help="Print unified alerts and export decisions with evidence")
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--jsonl", type=Path, help="New file for per-second evidence")
@@ -71,12 +90,15 @@ def main():
     else:
         rows = attack_demo()
     totals = dict.fromkeys(("v1", "individual", "group", "changes"), 0)
+    if args.alerts:
+        totals = {"alerts": 0}
     count = 0
     with args.jsonl.open("x", encoding="utf-8") if args.jsonl else nullcontext() as out:
-        for row in analyze_rows(rows):
+        for row in (alert_rows(rows) if args.alerts else analyze_rows(rows)):
             count += 1
+            channels = row if args.alerts else row["signals"]
             for name in totals:
-                for event in row["signals"][name]:
+                for event in channels[name]:
                     totals[name] += 1
                     print(count, name, json.dumps(event, allow_nan=False))
             if out:

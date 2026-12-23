@@ -1,6 +1,6 @@
 # Attack Radar
 
-**v0.5.0-alpha.1 · M5-C 演示与离线行为分析**
+**v0.6.0-alpha.1 · M5-C 演示与 Confirmation 离线娱乐提醒**
 
 团骑功率采集与 Garmin Edge 840 数据字段。nRF52840 负责接收功率源并通过 BLE 发送快照，Edge 关联本人的活动数据。Python 工具可在没有硬件时运行合成骑行和协议回放。
 
@@ -11,7 +11,7 @@
 | 离线分析 | V1 对照、V2 预警与确认、集团识别、骑手画像和十类合成场景已接入联合回放。 |
 | 待验证 | LIVE 真实功率计、长时稳定性、户外数据和报警准确率。当前设备昵称按会话分配，算法尚未上板。 |
 
-下一步是实现统一报警决策、优化轮流领骑识别，并建立自动评测和独立盲测。[联合测试记录](docs/sub-review.md)列出了已知误报场景。
+已接入 [Confirmation 离线娱乐提醒](docs/confirmation.md)，包含轮换识别、统一决策、评测和挑战场景。原有 [联合测试记录](docs/sub-review.md) 仅描述早期版本。下一步优先验证硬件采集与实际骑行体验，比赛精度留待后续迭代。
 
 ## 快速体验
 
@@ -20,6 +20,7 @@
 ```powershell
 python -m unittest discover
 python -m radar.pipeline --attack-demo
+python -m radar.pipeline --attack-demo --alerts
 python -m radar.pipeline --scenario rotation --peers 4 --seconds 120 --seed 42
 ```
 

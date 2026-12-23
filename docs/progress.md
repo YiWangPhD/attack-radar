@@ -271,3 +271,7 @@ DEMO 4/4 为板端两路模拟加 Edge 两路展示补充，AVG 包含四路，�
 ### 四模块正式接入 Python 离线回放
 
 四包源码、测试和说明已纳入项目。radar.pipeline 支持协议重建、观测文件与模拟场景。新增四项集成测试，Python 3.14 下 unittest discover 共 128 项通过。保留 V1 和默认采集，尚未实施统一决策或硬件部署。当前联合回放接口见 radar/pipeline.py。
+
+### v0.6.0-alpha.1 · Confirmation 第二轮离线娱乐提醒整合
+
+已采用完整修复版，接入 05–09，增加 radar.pipeline --alerts。保留旧版原始信号入口。阶段目标为娱乐体验，比赛精度以后迭代。仅做静态整合，未本地复跑，未部署硬件。详见 [交付记录](confirmation.md)。

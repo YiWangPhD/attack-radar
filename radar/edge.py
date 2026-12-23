@@ -70,7 +70,7 @@ class Edge:
         self.receiver = Receiver(status)
 
     def disconnect(self):
-        self.status = self.receiver = self.last_rx = None
+        self.status = self.receiver = self.last_rx = self.last_sample = None
         self.clock = Clock()
         self.samples.clear()
 
@@ -142,5 +142,16 @@ class Edge:
                     obs["sources"] = [asdict(r) for r in frame.sources]
                     if counts[0] is not None:
                         obs["visible_ids"] = [r.source_id for r in frame.sources if r.visible]
-        self.history.append(obs)
+        # The selected native sample can be reused on later ticks. Give the
+        # caller and history separate copies, both detached from that sample.
+        entry = obs.copy()
+        native = obs["self"]
+        if native is not None:
+            obs["self"] = native.copy()
+            entry["self"] = native.copy()
+        # V1 source fields are scalars or tuples of scalars.
+        entry["sources"] = [source.copy() for source in obs["sources"]]
+        if obs["visible_ids"] is not None:
+            entry["visible_ids"] = obs["visible_ids"].copy()
+        self.history.append(entry)
         return obs

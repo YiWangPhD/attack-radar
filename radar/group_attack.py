@@ -152,7 +152,7 @@ class GroupDetector:
 
     def _clear_segment(self):
         self._seq = None
-        self._explicit = 0  # Unnumbered holes since the last numbered packet.
+        self._explicit = 0  # Advanced holes not yet covered by a sequence number.
         self._gap_run = 0   # Holes already advanced since the last healthy packet.
         self._t = 0
         self._peers = {}
@@ -210,9 +210,15 @@ class GroupDetector:
                 return False
         if is_gap:
             if numbered:
-                n = 1 if diff is None else max(1, diff - self._explicit)
+                # A late number can describe a slot already advanced. Keep any
+                # remaining anonymous slots for the next gap or healthy frame.
+                if diff is None:
+                    n, self._explicit = 1, 0
+                else:
+                    covered = min(diff, self._explicit)
+                    n = diff - covered
+                    self._explicit -= covered
                 self._seq = seq
-                self._explicit = 0
             else:
                 n = 1
                 self._explicit += 1
