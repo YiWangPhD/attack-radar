@@ -57,7 +57,7 @@ static void radio_step(int64_t now, const struct frame *f, bool healthy, uint16_
     static int64_t retry, pace;
     static uint16_t sending;
     static uint8_t index, total;
-    static uint8_t body[70];
+    static uint8_t body[84];
     if (atomic_get(&advertise) && now >= retry) {
         atomic_clear(&advertise);
         if (bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad, ARRAY_SIZE(ad), NULL, 0)) {
@@ -72,9 +72,10 @@ static void radio_step(int64_t now, const struct frame *f, bool healthy, uint16_
     if (f) {
         if (index < total) { errors++; }
         encode_snapshot(body, f, healthy);
+        if (IS_ENABLED(CONFIG_RADAR_MAP)) append_map(body, &radar, session);
         sending = seq;
         index = 0;
-        total = atomic_get(&subscribed) ? 1 + 2*body[6] : 0;
+        total = atomic_get(&subscribed) ? body[0] + 2*body[6] : 0;
     }
     if (index < total && now >= pace) {
         uint8_t packet[20];

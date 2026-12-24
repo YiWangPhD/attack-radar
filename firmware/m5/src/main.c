@@ -148,6 +148,7 @@ int main(void)
     uart_irq_rx_enable(usb);
     do { session=sys_rand32_get(); } while (!session);
     encode_status(info,session,LIVE);
+    if (IS_ENABLED(CONFIG_RADAR_MAP)) info[0]=2;
     if (!LIVE) bind_pair(&radar,(struct identity){1,11,5},(struct identity){2,11,5});
     int ant=DEMO?0:start_scan();
     int ble=bt_enable(NULL);

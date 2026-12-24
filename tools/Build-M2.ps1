@@ -1,5 +1,7 @@
-param([ValidateSet('Demo','Test','Live')][string]$Mode='Demo',[switch]$Run,[switch]$M3,[switch]$M5)
+param([ValidateSet('Demo','Test','Live')][string]$Mode='Demo',[switch]$Run,[switch]$M3,[switch]$M5,[switch]$M61,[switch]$M63)
 $ErrorActionPreference='Stop'
+if ($M63 -and ($M5 -or $M3 -or $M61 -or $Mode -eq 'Demo')) { throw 'Use M63 alone with Live or Test' }
+if ($M61 -and ($M3 -or $M5 -or $Mode -eq 'Demo')) { throw 'Use M61 alone with Live or Test' }
 if ($M3 -and $M5) { throw 'Select one bridge version' }
 if ($M5 -and $Mode -eq 'Demo') { throw 'Use Live for M5 hardware, Test for simulator' }
 if ($Run -and $Mode -eq 'Live') { throw 'Use Demo for simulation' }
@@ -12,10 +14,14 @@ if ($M3) {
     $out=Join-Path $root "build\m3-ciq\$Mode"
 }
 if ($M5) { $out=Join-Path $root "build\m5-ciq\$Mode" }
+if ($M63) { $out=Join-Path $root "build\m63-ciq\$Mode" }
+if ($M61) { $out=Join-Path $root "build\m61-ciq\$Mode" }
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $prg=Join-Path $out 'AttackRadar.prg'
 if ($M3) { $prg=Join-Path $out 'RadarM3.prg' }
 if ($M5) { $prg=Join-Path $out 'RadarM5.prg' }
+if ($M63) { $prg=Join-Path $out 'RadarM63.prg' }
+if ($M61) { $prg=Join-Path $out 'RadarM61.prg' }
 $old=$env:Path
 try {
     $env:Path="$($settings.'monkeyC.javaPath')\bin;$sdk\bin;$old"
@@ -25,6 +31,8 @@ try {
     if ($Mode -eq 'Live') { $project='monkey'; $flags+='-r' }
     if ($M3) { $project=if ($Mode -eq 'Test') { 'm3test' } else { 'm3' } }
     if ($M5) { $project=if ($Mode -eq 'Test') { 'm5test' } else { 'm5' } }
+    if ($M63) { $project=if ($Mode -eq 'Test') { 'm63test' } else { 'm63' } }
+    if ($M61) { $project=if ($Mode -eq 'Test') { 'm61test' } else { 'm61' } }
     & "$sdk\bin\monkeyc.bat" -d edge840 -f "$root\ciq\$project.jungle" -y $settings.'monkeyC.developerKeyPath' -o $prg -w @flags
     if ($LASTEXITCODE -ne 0 -or !(Test-Path $prg)) { throw 'Build failed' }
     Write-Output $prg

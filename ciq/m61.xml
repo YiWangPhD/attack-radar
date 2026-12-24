@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<iq:manifest xmlns:iq="http://www.garmin.com/xml/connectiq" version="3">
+  <iq:application entry="MeterApp" id="6bb60fb87ebc4720b3d80b3d75e285bb" launcherIcon="@Drawables.RadarIcon" minApiLevel="3.2.0" name="@Strings.MeterName" type="datafield">
+    <iq:products><iq:product id="edge840"/></iq:products>
+    <iq:permissions/>
+    <iq:languages><iq:language>eng</iq:language><iq:language>zhs</iq:language></iq:languages>
+    <iq:barrels/>
+  </iq:application>
+</iq:manifest>

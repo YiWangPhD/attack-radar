@@ -1,0 +1,2 @@
+project.manifest = m61.xml
+base.sourcePath = m61;m61tests

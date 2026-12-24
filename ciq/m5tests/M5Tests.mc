@@ -154,13 +154,50 @@ function demoFour(logger) {
     raw[14]=1; raw[42]=2;
     var rows=field.preview(raw,55);
     Test.assert(rows[70]==3 && rows[98]==4 && raw.size()==70);
-    Test.assert(field.demoName(1,55).equals(field.demoName(1,55)));
-    for (var i=1;i<=4;i++) {
-        var badge=field.demoName(i,55);
+    Test.assert(field.behaviorBadge(0).equals(field.behaviorBadge(0)));
+    for (var i=0;i<=4;i++) {
+        var badge=field.behaviorBadge(i);
         Test.assert(badge.getWidth()==56 && badge.getHeight()==43);
         for (var j=i+1;j<=4;j++) {
-            Test.assert(!field.demoName(i,55).equals(field.demoName(j,55)));
+            Test.assert(!field.behaviorBadge(i).equals(field.behaviorBadge(j)));
         }
     }
+    return true;
+}
+
+(:test)
+function effortChanges(logger) {
+    var f=new Frames(), b=f.latest.body as ByteArray;
+    b[6]=2; b[7]=2; b[14]=1; b[15]=29;
+    b[42]=2; b[43]=30; b[44]=80; b[46]=75;
+    b[62]=1; b[63]=1;
+    f.trackEffort(b,false);
+    Test.assert(f.efforts[0].badge<0 && f.efforts[1]==null);
+    b[62]=0; f.trackEffort(b,true);
+    Test.assert(f.efforts[0].badge<0);
+    b[62]=1; f.trackEffort(b,true);
+    Test.assert(f.efforts[0].badge==2);
+    b[44]=64; b[45]=1;
+    f.trackEffort(b,true); f.trackEffort(b,true);
+    Test.assert(f.efforts[0].badge==4);
+    f.trackEffort(b,true); f.trackEffort(b,true);
+    Test.assert(f.efforts[0].badge==0);
+    b[49]=20; f.trackEffort(b,true);
+    Test.assert(f.efforts[0].badge<0);
+    b[49]=0; b[44]=0; b[45]=0;
+    f.trackEffort(b,true); f.trackEffort(b,true);
+    Test.assert(f.efforts[0].badge<0);
+    b[44]=80; f.trackEffort(b,true); b[42]=3; f.trackEffort(b,true);
+    Test.assert(f.efforts[0].badge<0);
+    f.trackEffort(b,false);
+    Test.assert(f.efforts[0].badge<0);
+    f.mode=0; f.arrival=100; f.validNow=true;
+    var canvas=Graphics.createBufferedBitmap({:width=>246,:height=>322}).get();
+    var field=new BridgeField(new Link());
+    field.compute(Activity.getActivityInfo());
+    f.trackEffort(b,true);
+    Test.assert(field.dashboard(canvas.getDc(),f,100,"On")==1);
+    f.reset();
+    Test.assert(f.efforts[0]==null);
     return true;
 }

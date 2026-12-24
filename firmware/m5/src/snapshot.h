@@ -72,7 +72,7 @@ static inline void fragment(uint8_t *out,const uint8_t *body,uint16_t session,
                             uint16_t seq,uint8_t index)
 {
     le16(out,session); le16(out+2,seq);
-    out[4]=index; out[5]=1+2*body[6];
+    out[4]=index; out[5]=body[0]+2*body[6];
     memcpy(out+6,body+14*index,14);
 }
 
@@ -84,5 +84,29 @@ static inline void simulate(struct radar *r,int64_t now,uint32_t seq)
         p.data[0]=16; p.data[1]=seq; p.data[3]=73+i;
         le16(p.data+6,(i && seq%10==9)?0:134+4*i+seq%40);
         ingest(r,&p);
+    }
+}
+
+// v2 is opt-in. One final 14-byte fragment covers the same ordered rows.
+static inline uint32_t meter_tag(uint16_t sid, struct identity k)
+{
+    uint32_t h=2166136261u;
+    uint8_t fields[]={sid,sid>>8,k.type,k.tx,k.num,k.num>>8};
+    for (unsigned i=0;i<sizeof(fields);i++) h=(h^fields[i])*16777619u;
+    return h;
+}
+
+static inline void append_map(uint8_t *body,const struct radar *r,uint16_t sid)
+{
+    body[0]=2;
+    uint8_t *map=body+14+28*body[6];
+    memset(map,0,14);
+    map[0]=1;
+    map[1]=body[6];
+    for (unsigned i=0;i<body[6];i++) {
+        struct identity k=r->m[body[14+28*i]-1].key;
+        uint8_t *p=map+2+6*i;
+        p[0]=k.type; p[1]=k.tx;
+        le32(p+2,meter_tag(sid,k));
     }
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<iq:manifest xmlns:iq="http://www.garmin.com/xml/connectiq" version="3">
+  <iq:application entry="BridgeApp" id="dd153d31415a4a15aea7ab038d2cf8cc" launcherIcon="@Drawables.RadarIcon" minApiLevel="3.2.0" name="@Strings.M63Name" type="datafield">
+    <iq:products><iq:product id="edge840"/></iq:products>
+    <iq:permissions><iq:uses-permission id="UserProfile"/><iq:uses-permission id="BluetoothLowEnergy"/></iq:permissions>
+    <iq:languages><iq:language>eng</iq:language><iq:language>zhs</iq:language></iq:languages>
+    <iq:barrels/>
+  </iq:application>
+</iq:manifest>

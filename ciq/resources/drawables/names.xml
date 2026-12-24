@@ -1,4 +1,5 @@
 <drawables>
+    <bitmap id="Surge" filename="../../../assets/edge840-riders/id-56x43/jingong.png"/>
     <bitmap id="Nick0" filename="../../../assets/edge840-riders/id-56x43/sangbiao.png"/>
     <bitmap id="Nick1" filename="../../../assets/edge840-riders/id-56x43/pangzi.png"/>
     <bitmap id="Nick2" filename="../../../assets/edge840-riders/id-56x43/xiuxian.png"/>

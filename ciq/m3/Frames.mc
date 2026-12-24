@@ -16,7 +16,7 @@ class Parts {
 
     function add(p as ByteArray) {
         var i=p[4];
-        if (total!=p[5] || total>41 || total%2!=1 || i>=total) { return false; }
+        if (total!=p[5] || total>41 || i>=total) { return false; }
         var offset=14*i;
         if (seen[i]!=0) {
             for (var j=0; j<14; j++) {
@@ -30,15 +30,26 @@ class Parts {
     }
 
     // Validate the complete frame before exposing even its counts.
-    function valid(caps) {
+    function valid(caps,version) {
         var b=body as ByteArray;
         var flags=b[1];
-        if (b[0]!=1 || flags>7 || 2*b[6]+1!=total || u16(b,12)==0 ||
+        if (b[0]!=version || flags>7 || 2*b[6]+version!=total || u16(b,12)==0 ||
             (u16(b,10)&0xff3f)!=0 || ((b[10]&128)!=0 && (flags&2)==0) ||
             ((flags&1)!=0 && (caps&1)==0)) { return false; }
+        if (version==2) {
+            var pos=14+28*b[6];
+            if (b[pos]!=1 || b[pos+1]!=b[6]) { return false; }
+            for (var j=0;j<2;j++) {
+                var off=pos+2+6*j;
+                if (j<b[6]) {
+                    if (b[off]!=11 || b[off+1]==0 || b[14+28*j]>2) { return false; }
+                } else if (u16(b,off)!=0 || word32(b,off+2)!=0) { return false; }
+            }
+            if (b[6]==2 && word32(b,pos+4)==word32(b,pos+10)) { return false; }
+        }
         var prev=0, vis=0, peers=0, watts=0, own=0;
         var known=(caps&4)!=0;
-        for (var i=14; i<total*14; i+=28) {
+        for (var i=14; i<14+28*b[6]; i+=28) {
             var f=b[i+1], role=f&3;
             var rx=b[i+23], samples=b[i+24];
             var w=u16(b,i+2), rpm=b[i+4];
@@ -73,8 +84,48 @@ class Parts {
     }
 }
 
+// Four recent power samples only. Row changes restart the window.
+class EffortWindow {
+    var source=0, a=0, b=0, c=0, d=0, count=0, badge=-1;
+    function observe(buf as ByteArray,i) {
+        if (source!=buf[i]) { count=0; badge=-1; source=buf[i]; }
+        if ((buf[i+1]&28)!=28 || buf[i+6]>=20 || buf[i+7]>=20 ||
+            buf[i+8]>=20 || buf[i+4]==0 || u16(buf,i+2)==0 || (buf[i+10]&128)!=0) {
+            count=0; badge=-1; return;
+        }
+        // A held reading may remain visible, but cannot confirm a change.
+        if (buf[i+20]==0 || buf[i+21]==0) { return; }
+        sample(u16(buf,i+2));
+    }
+    function sample(watts) {
+        a=b; b=c; c=d; d=watts;
+        if (count<4) { count++; }
+        badge=-1;
+        if (count<2) { return; }
+        var floor=c<d ? c : d;
+        if (count==4 && floor>=180 && floor*2>=a+b+160 && floor*4>=3*(a+b)) {
+            badge=4;
+        } else if (floor>=300) { badge=0; }
+        else if (c<=100 && d<=100) { badge=2; }
+    }
+}
+
 class Frames {
-    var sid=null, capacity=0, caps=0, mode=null, scope=null;
+    var efforts as Array = new [4];
+    function trackEffort(buf as ByteArray,continuous) {
+        var n=0;
+        if (continuous==false || buf[7]==255) { efforts=new [4]; }
+        if (buf[7]==255) { return; }
+        for (var k=0;k<buf[6] && n<4;k++) {
+            var i=14+28*k;
+            if (version!=2 && (buf[i+1]&3)==1) { continue; }
+            if (efforts[n]==null) { efforts[n]=new EffortWindow(); }
+            efforts[n].observe(buf,i);
+            n++;
+        }
+        for (;n<4;n++) { efforts[n]=null; }
+    }
+    var version=0, sid=null, capacity=0, caps=0, mode=null, scope=null;
     var first=new Parts(), second=new Parts(), latest=new Parts();
     var high=null, last=null, arrival=null, board=null, mapped=null;
     var complete=0, gaps=0, bad=0, residual=null, offset=null, alignment=null;
@@ -85,26 +136,50 @@ class Frames {
         mapped=null; alignment=null; residual=null; offset=null;
     }
     function reset() {
+        efforts=new [4];
         mode=null; scope=null; capacity=0; caps=0;
-        sid=null; last=null; high=null; arrival=null; board=null;
+        version=0; sid=null; last=null; high=null; arrival=null; board=null;
         first.seq=null; second.seq=null; latest.seq=null;
         pendingSince=null; validNow=false; expired=false; clearClock();
     }
     function acceptStatus(p as ByteArray?,boardId) {
-        if (p==null || p.size()!=12 || p[0]!=1 || p[1]>1 || (!IS_M5 && p[1]!=1) ||
+        if (p==null || p.size()!=12 || (p[0]!=1 && !(IS_M63 && p[0]==2 && p[1]==0 && p[8]==0 && p[9]==2 && p[10]==7)) ||
+            p[1]>1 || (!IS_M5 && p[1]!=1) ||
             word32(p,2)!=boardId || u16(p,6)==0 || p[8]>1 ||
             p[9]<1 || p[9]>20 || p[10]>7 || p[11]!=0) { reset(); return false; }
         if (sid!=u16(p,6)) { reset(); }
-        else if (mode!=p[1] || scope!=p[8] || capacity!=p[9] || caps!=p[10]) { reset(); return false; }
-        mode=p[1]; scope=p[8];
+        else if (version!=p[0] || mode!=p[1] || scope!=p[8] || capacity!=p[9] || caps!=p[10]) { reset(); return false; }
+        version=p[0]; mode=p[1]; scope=p[8];
         sid=u16(p,6); capacity=p[9]; caps=p[10];
         return true;
+    }
+    // Never cache an identity separately from its complete snapshot.
+    function mapReady(now) {
+        // latest contains both rows and tags. In-flight fragments only touch first/second.
+        return version==2 && usable(now);
+    }
+    function sourceFor(number,now) {
+        if (!mapReady(now) || number==null || number<=0 || number>=65535) { return null; }
+        var buf=latest.body as ByteArray;
+        var found=0;
+        for (var j=0;j<buf[6];j++) {
+            var row=14+28*j, pos=16+28*buf[6]+6*j;
+            var h=0x811c9dc5;
+            var fields=[sid&255,sid>>8,buf[pos],buf[pos+1],number&255,number>>8];
+            for (var k=0;k<6;k++) { h=(h^fields[k])*16777619; }
+            if (h!=word32(buf,pos+2)) { continue; }
+            if (found!=0 || buf[row+6]*100+(now-arrival)>=3000 || (buf[row+1]&4)==0 || (buf[row+10]&64)!=0) { return null; }
+            found=buf[row];
+        }
+        return found==0 ? null : found;
     }
     function modeText() {
         if (mode==null) { return "--"; }
         return mode==0 ? "LIVE" : "DEMO";
     }
     function usable(now) {
+        // Painting can precede tick(). Expire rows and their tags together.
+        if (version==2 && pendingSince!=null && now-pendingSince>=1000) { return false; }
         return validNow && arrival!=null && now-arrival>=0 && now-arrival<3000 &&
             (latest.body as ByteArray)[7]!=255;
     }
@@ -131,11 +206,11 @@ class Frames {
         var part=(s==high ? first : second) as Parts;
         if (part.seq!=s) { part.start(s,p[5]); }
         if (part.total==0) { bad++; lastError="X"; validNow=false; return false; }
-        if (part.total>1+2*capacity || !part.add(p)) {
+        if (part.total<version || part.total%2!=version%2 || part.total>version+2*capacity || !part.add(p)) {
             part.total=0; bad++; lastError="F"; validNow=false; return false;
         }
         if (part.count!=part.total) { return false; }
-        if (!part.valid(caps)) {
+        if (!part.valid(caps,version)) {
             part.total=0; bad++; lastError="V"; validNow=false; return false;
         }
         if (last!=null) { gaps+=((s-last-1)&65535); }
@@ -154,6 +229,10 @@ class Frames {
         else {
             if (mapped==null) { offset=now-ms; }
             mapped=ms+offset; residual=now-mapped;
+        }
+        if (IS_M5 && mode==0) {
+            trackEffort(part.body,validNow && last!=null && ((s-last)&65535)==1 &&
+                        now-arrival>=0 && now-arrival<2000 && ms-board>0 && ms-board<2000);
         }
         last=s; board=ms; arrival=now; complete++;
         expired=false; validNow=true; alignment=null;
