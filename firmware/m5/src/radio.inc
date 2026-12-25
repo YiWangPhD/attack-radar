@@ -73,6 +73,7 @@ static void radio_step(int64_t now, const struct frame *f, bool healthy, uint16_
         if (index < total) { errors++; }
         encode_snapshot(body, f, healthy);
         if (IS_ENABLED(CONFIG_RADAR_MAP)) append_map(body, &radar, session);
+        if (DYNAMIC) neutral_roles(body);
         sending = seq;
         index = 0;
         total = atomic_get(&subscribed) ? body[0] + 2*body[6] : 0;

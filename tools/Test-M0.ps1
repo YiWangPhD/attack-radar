@@ -1,10 +1,10 @@
-param([ValidateRange(3,900)][int]$Samples=15, [switch]$EnterUF2, [switch]$M3, [switch]$BindM5,
+param([ValidateRange(3,900)][int]$Samples=15, [switch]$EnterUF2, [switch]$M3, [switch]$BindM5, [switch]$AllowM7,
       [ValidatePattern('^(PROBE|CLEAR|SECOND|SELF [0-9]+ [0-9]+|BIND [0-9]+ [0-9]+ [0-9]+ [0-9]+)$')][string]$M4Command)
 if ($M4Command -and ($M3 -or $EnterUF2)) { throw 'Incompatible modes' }
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
-if ($BindM5) {
-    if ($EnterUF2 -or $M3 -or $M4Command) { throw 'Incompatible modes' }
+if ($BindM5 -or $AllowM7) {
+    if (($BindM5 -and $AllowM7) -or $EnterUF2 -or $M3 -or $M4Command) { throw 'Incompatible modes' }
     $pair=Get-Content -LiteralPath "$root\.local\meters.local.json" -Raw | ConvertFrom-Json
     $ids=foreach ($key in @($pair.A,$pair.B)) {
         if ($key.type -ne 11 -or $key.num -notmatch '^[1-9]\d{0,4}$' -or [int]$key.num -gt 65534 -or
@@ -57,7 +57,10 @@ try {
         if ($M3 -and $version -ne 'M3') { throw 'M3 firmware expected' }
         if ($M4Command -and $version -ne 'M4') { throw 'M4 firmware expected' }
         if ($version -eq 'M5') {
-            if ($extra -notmatch '^ mode=(COEX|DEMO|LIVE) ant=\d+ state=\d+ ok=[01] ble=-?\d+ sid=[1-9]\d* bound=[01] link=[01] sub=[01] sent=\d+ err=\d+ ch=\d/\d counts=-?\d+/-?\d+/-?\d+$') { throw 'Invalid M5 status' }
+            if ($extra -match '^( mode=M7 [^\r\n]+) d1=[AB-](,-?\d+){19} d2=[AB-](,-?\d+){19}$') {
+                $extra=$Matches[1]
+            }
+            if ($extra -notmatch '^ mode=(COEX|DEMO|LIVE|M7) ant=\d+ state=\d+ ok=[01] ble=-?\d+ sid=[1-9]\d* bound=[01] link=[01] sub=[01] sent=\d+ err=\d+ ch=\d/\d counts=-?\d+/-?\d+/-?\d+$') { throw 'Invalid M5 status' }
         } elseif ($version -eq 'M4') {
             if ($extra -notmatch '^ ant=(\d+) state=(\d+) ok=([01]) sid=([1-9]\d*) bound=[01]( |$)') { throw 'Invalid M4 status' }
             if ($M4Command -and $Matches[3] -ne '1') { throw 'ANT scan not healthy' }
@@ -71,16 +74,18 @@ try {
         $lastMs=$ms
         $lastId=$id
         if ($M4Command -and $i -eq 0) { $port.WriteLine($M4Command) }
-        if ($BindM5) {
-            if ($version -ne 'M5' -or $extra -notmatch '^ mode=LIVE ant=0 state=2 ok=1 ble=0 sid=([1-9]\d*) bound=([01]) ') {
-                throw 'Healthy M5 LIVE required'
+        if ($BindM5 -or $AllowM7) {
+            $expected=if ($AllowM7) { 'M7' } else { 'LIVE' }
+            $cmd=if ($AllowM7) { 'ALLOW ' } else { 'BIND ' }
+            if ($version -ne 'M5' -or $extra -notmatch ("^ mode=$expected "+'ant=0 state=2 ok=1 ble=0 sid=([1-9]\d*) bound=([01]) ')) {
+                throw "Healthy $expected firmware required"
             }
             if ($i -eq 0) {
                 if ($Matches[2] -ne '0') { throw 'Already bound. Restart before rebinding.' }
                 $bindSession=$Matches[1]
-                $port.WriteLine('BIND '+($ids -join ' '))
-            } elseif ($Matches[1] -ne $bindSession -or $Matches[2] -ne '1' -or $extra -notmatch ' ch=[23]/[23] ') {
-                throw 'M5 pair not confirmed'
+                $port.WriteLine($cmd+($ids -join ' '))
+            } elseif ($Matches[1] -ne $bindSession -or $Matches[2] -ne '1' -or ($BindM5 -and $extra -notmatch ' ch=[23]/[23] ')) {
+                throw 'Meter configuration not confirmed'
             }
         }
         $msg

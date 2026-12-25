@@ -236,7 +236,8 @@ class BridgeField extends RadarField {
             if (!offline) { total++; }
             if (shown>=4) { continue; }
             var stale=oldRow(b,i,now-f.arrival);
-            var bg=stale ? 0xCC9933 : 0x99CCFF;
+            // Mapped rows warn only on RX silence. Keep metric ages for badges.
+            var bg=(mapped ? (offline || ageMs>=2000) : stale) ? 0xCC9933 : 0x99CCFF;
             var cells=sourceCells(b,i);
             if (offline) {
                 cells[1]="OFF"; cells[2]="--"; cells[3]="--";

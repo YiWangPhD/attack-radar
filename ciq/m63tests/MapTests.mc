@@ -90,6 +90,7 @@ function mapDisplay(logger) {
 }
 
 class CaptureRadar extends BridgeField {
+    var peerBg=0;
     var firstCell="", footer="";
     function fitLabel(dc,x,y,width,height,color,value) {
         if (y>300) { footer=value; }
@@ -100,7 +101,7 @@ class CaptureRadar extends BridgeField {
         cells=cells as Array<String>;
         if (top==32) { firstCell=cells[0]; }
         if (cells[0].equals("AVG")) { avg=cells; }
-        else if (!cells[0].equals("ME")) { peer=cells; }
+        else if (!cells[0].equals("ME")) { peer=cells; peerBg=bg; }
     }
 }
 
@@ -131,6 +132,34 @@ function photoSwitch(logger) {
 }
 
 (:test)
+function rxOnlyWarning(logger) {
+    var dc=Toybox.Graphics.createBufferedBitmap({:width=>246,:height=>322}).get().getDc();
+    var l=mappedLink(), field=new CaptureRadar(l), f=l.frames;
+    feedM5(l,m63map9(),1000);
+    var b=f.latest.body as ByteArray;
+    field.measuredAt=1000; field.activeNumber=111;
+    b[44]=0; b[45]=0; b[46]=96;
+    b[48]=2; b[49]=22; b[50]=2;
+    field.dashboard(dc,f,1000,"On");
+    Test.assert(field.peerBg==0x99CCFF && field.peer[1].equals("0"));
+    b[49]=2; b[50]=22;
+    field.dashboard(dc,f,1000,"On");
+    Test.assert(field.peerBg==0x99CCFF && field.peer[2].equals("96"));
+    b[49]=29; b[50]=29;
+    field.dashboard(dc,f,1100,"On");
+    Test.assert(field.peerBg==0x99CCFF && field.peer[1].equals("--") && field.peer[2].equals("--"));
+    b[43]=4; b[48]=19;
+    field.dashboard(dc,f,1099,"On");
+    Test.assert(field.peerBg==0x99CCFF);
+    field.dashboard(dc,f,1100,"On");
+    Test.assert(field.peerBg==0xCC9933);
+    b[48]=1;
+    field.dashboard(dc,f,1100,"On");
+    Test.assert(field.peerBg==0x99CCFF);
+    return true;
+}
+
+(:test)
 function offlineRows(logger) {
     var canvas=Toybox.Graphics.createBufferedBitmap({:width=>246,:height=>322}).get();
     var dc=canvas.getDc();
@@ -138,6 +167,10 @@ function offlineRows(logger) {
     feedM5(l,m63map9(),1000);
     var b=f.latest.body as ByteArray;
     field.measuredAt=1000; field.activeNumber=111;
+    b[44]=0; b[45]=0; b[46]=0;
+    Test.assert(!field.oldRow(b,42,0));
+    Test.assert(field.dashboard(dc,f,1000,"On")==1);
+    Test.assert(field.peer[1].equals("0") && field.peer[2].equals("0"));
     b[48]=19;
     Test.assert(!field.oldRow(b,42,99) && field.oldRow(b,42,100));
     b[48]=29;
@@ -221,5 +254,30 @@ function partialSnapshotTimeout(logger) {
     Test.assert(!f.usable(3000) && f.sourceFor(111,3000)==null);
     f.reset();
     Test.assert(!f.mapReady(3001));
+    return true;
+}
+
+(:test)
+function dynamicDiscovery(logger) {
+    var l=mappedLink(), f=l.frames, field=new CaptureRadar(l);
+    var canvas=Toybox.Graphics.createBufferedBitmap({:width=>246,:height=>322}).get();
+    var dc=canvas.getDc();
+    feedM5(l,m63discover8(),1000);
+    Test.assert(f.mapReady(1000) && f.sourceFor(222,1000)==null);
+    feedM5(l,m63discover9(),2000);
+    field.measuredAt=2000;
+    field.activeNumber=222;
+    Test.assert(f.sourceFor(222,2000)==1 && field.dashboard(dc,f,2000,"On")==0);
+    feedM5(l,m63discover10(),3000);
+    Test.assert(f.sourceFor(111,3000)==2 && field.dashboard(dc,f,3000,"On")==1);
+    Test.assert(field.peer[0].equals("P02"));
+    field.activeNumber=111;
+    Test.assert(field.dashboard(dc,f,3000,"On")==1 && field.peer[0].equals("P01"));
+    feedM5(l,m63discover11(),7000);
+    Test.assert(f.mapReady(7000) && field.dashboard(dc,f,7000,"On")==0);
+    feedM5(l,m63discover12(),8000);
+    Test.assert(f.sourceFor(222,8000)==1 && f.sourceFor(111,8000)==null);
+    feedM5(l,m63discover14(),9000);
+    Test.assert(!f.usable(9000) && f.bad==0);
     return true;
 }

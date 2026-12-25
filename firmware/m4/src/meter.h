@@ -20,6 +20,10 @@ struct bucket {
     uint16_t n[3], rx, samples, quality;
     int page, event;
     uint8_t pages[32];
+#ifdef CONFIG_RADAR_DISCOVERY
+    uint16_t raw_w;
+    uint8_t raw_rpm, event16, rx16, dup, late, raw_zero, new_zero;
+#endif
 };
 struct meter {
     struct identity key;
@@ -97,13 +101,26 @@ static inline void ingest(struct radar *r,const struct packet *p)
     else b->quality|=NO_RSSI;
     if (b->page!=16) { b->quality|=UNSUPPORTED; return; }
     b->event=p->data[1];
+    int w=p->data[6]+256*p->data[7], rpm=p->data[3];
+#ifdef CONFIG_RADAR_DISCOVERY
+    b->rx16++;
+    b->event16=b->event;
+    b->raw_w=w;
+    b->raw_rpm=rpm;
+    b->raw_zero+=w==0;
+#endif
     uint8_t delta=(uint8_t)(b->event-m->event);
     if (m->event>=0 && (!delta || delta>=128)) {
         b->quality|=delta?LATE:DUPLICATE;
+#ifdef CONFIG_RADAR_DISCOVERY
+        if (delta) b->late++; else b->dup++;
+#endif
         return;
     }
     m->event=b->event;
-    int w=p->data[6]+256*p->data[7], rpm=p->data[3];
+#ifdef CONFIG_RADAR_DISCOVERY
+    b->new_zero+=w==0;
+#endif
     if (w!=65535) metric(m,0,w,p->ms); else b->quality|=BAD_W;
     if (rpm!=255) metric(m,1,rpm,p->ms); else b->quality|=BAD_RPM;
     if (w!=65535 || rpm!=255) b->samples++;

@@ -38,12 +38,15 @@ with (out/"M5Vectors.mc").open("w") as file:
 # Pass actual C-encoded v2 fragments to the Monkey C simulator.
 with (out/"M63Vectors.mc").open("w") as file:
     print("import Toybox.Lang;", file=file)
-    for mode in ("map", "swap"):
+    for mode in ("map", "swap", "discover"):
         wire = subprocess.check_output(["build/m5_vectors.exe", mode], text=True)
         packets = [bytes.fromhex(line) for line in wire.splitlines()]
-        for seq in (8, 9, 10, 14):
+        for seq in sorted({int.from_bytes(p[2:4], "little") for p in packets}):
             group = [p for p in packets if int.from_bytes(p[2:4], "little") == seq]
-            assert len(group) == group[0][5] == (2 if seq == 8 else 6)
+            assert len(group) == group[0][5] == 2 + 2 * group[0][12]
             assert group[0][6] == 2 and group[-1][6:8] == bytes([1, group[0][12]])
+            if mode == "discover":
+                assert all((p[7] & 3) == 0 for p in group[1:-1:2])
+                assert group[0][14] == (0 if seq in (8, 11) else 255)
             values = ",".join("[" + ",".join(map(str, p)) + "]b" for p in group)
             print(f"function m63{mode}{seq}() as Array<ByteArray> {{ return [{values}]; }}", file=file)

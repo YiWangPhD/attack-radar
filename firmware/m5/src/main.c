@@ -11,7 +11,9 @@
 #include "ant_channel_config.h"
 #include "ant_search_config.h"
 #include "ant_key_manager.h"
-#include "snapshot.h"
+#include "discovery.h"
+#define DYNAMIC IS_ENABLED(CONFIG_RADAR_DISCOVERY)
+static struct discovery roster;
 
 static struct radar radar;
 static struct k_spinlock lock;
@@ -41,6 +43,8 @@ static void radio_event(ant_evt_t *e)
             struct meter *m=&radar.m[e->channel-1];
             if (same_key(m->key,p.key)) ingest(&radar,&p);
             else m->conflict=true;
+        } else if (DYNAMIC) {
+            discover(&roster,&radar,p.key);
         } else if (radar.bound && p.key.type==11 && p.key.num) {
             for (int i=0;i<2;i++) {
                 struct meter *m=&radar.m[i];
@@ -100,6 +104,20 @@ static int configure_meters(struct identity a,struct identity b)
     return 0;
 }
 
+// Channel programming must run outside the ANT callback and the spinlock.
+static int open_discovered(void)
+{
+    k_spinlock_key_t guard=k_spin_lock(&lock);
+    unsigned n=roster.opened+1;
+    if (n>roster.seen) { k_spin_unlock(&lock,guard); return 0; }
+    struct identity k=roster.pending[n-1];
+    k_spin_unlock(&lock,guard);
+    if (ant_channel_id_set(n,k.num,k.type,k.tx)) return 12;
+    if (ant_channel_open(n)) return 13;
+    roster.opened=n;
+    return 0;
+}
+
 static void receive(const struct device *usb, void *ctx)
 {
     ARG_UNUSED(ctx);
@@ -141,6 +159,26 @@ static bool parse_ids(const char *s,struct identity *a,struct identity *b,int co
 #define LIVE IS_ENABLED(CONFIG_RADAR_LIVE)
 #define DEMO IS_ENABLED(CONFIG_RADAR_DEMO)
 
+#ifdef CONFIG_RADAR_DISCOVERY
+static int elapsed_ms(int64_t end,int64_t t)
+{
+    return t<0?-1:(int)MIN(end-t,INT32_MAX);
+}
+
+static void print_meter(const struct frame *f,unsigned i)
+{
+    const struct bucket *b=&f->b[i];
+    // Opened slots and approved identities are immutable for this session.
+    char role=i>=roster.opened?'-':same_key(roster.pending[i],roster.approved[0])?'A':'B';
+    printk(" d%u=%c,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+        i+1,role,b->rx,b->page,b->rx16,b->rx16?b->event16:-1,
+        b->rx16?b->raw_w:-1,b->rx16?b->raw_rpm:-1,b->raw_zero,b->new_zero,
+        b->dup,b->late,b->n[0],b->n[1],elapsed_ms(f->end,f->last[i]),
+        elapsed_ms(f->end,f->stamp[i][0]),elapsed_ms(f->end,f->stamp[i][1]),
+        f->value[i][0],f->value[i][1],f->value[i][2],b->quality);
+}
+#endif
+
 int main(void)
 {
     const struct device *usb=DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
@@ -164,7 +202,13 @@ int main(void)
                 sys_reboot(SYS_REBOOT_COLD);
             }
             struct identity a,b;
-            if (LIVE && !radar.bound && !ant && !strncmp(line,"BIND ",5) &&
+            if (DYNAMIC && !radar.bound && !ant && !strncmp(line,"ALLOW ",6) &&
+                parse_ids(line+6,&a,&b,4)) {
+                k_spinlock_key_t guard=k_spin_lock(&lock);
+                authorize_pair(&roster,&radar,a,b);
+                k_spin_unlock(&lock,guard);
+            }
+            if (!DYNAMIC && LIVE && !radar.bound && !ant && !strncmp(line,"BIND ",5) &&
                 parse_ids(line+5,&a,&b,4)) {
                 ant=configure_meters(a,b);
                 if (!ant) {
@@ -174,6 +218,7 @@ int main(void)
                 }
             }
         }
+        if (DYNAMIC && radar.bound && !ant && roster.opened<2) ant=open_discovered();
         int64_t now=k_uptime_get();
         if (now<next) {
             if (!ble && radar.bound) radio_step(now,NULL,false,0);
@@ -185,6 +230,7 @@ int main(void)
             && (state&STATUS_CHANNEL_STATE_MASK)==STATUS_SEARCHING_CHANNEL);
         if (LIVE && radar.bound) {
             for (int i=0;i<2;i++) {
+                if (DYNAMIC && (unsigned)i>=roster.opened) continue;
                 if (ant_channel_status_get(i+1,&ch[i]) || ch[i]<STATUS_SEARCHING_CHANNEL) ok=false;
             }
         }
@@ -199,12 +245,16 @@ int main(void)
         uint32_t dtr=0;
         uart_line_ctrl_get(usb,UART_LINE_CTRL_DTR,&dtr);
         if (dtr) {
-            printk("AR M5 part=%x id=%08x%08x vtor=%08x seq=%u ms=%u mode=%s ant=%d state=%u ok=%d ble=%d sid=%u bound=%d link=%d sub=%d sent=%u err=%u ch=%u/%u counts=%d/%d/%d\n",
+            printk("AR M5 part=%x id=%08x%08x vtor=%08x seq=%u ms=%u mode=%s ant=%d state=%u ok=%d ble=%d sid=%u bound=%d link=%d sub=%d sent=%u err=%u ch=%u/%u counts=%d/%d/%d",
                 NRF_FICR->INFO.PART,NRF_FICR->DEVICEID[1],NRF_FICR->DEVICEID[0],
-                SCB->VTOR,seq,(uint32_t)now,LIVE?"LIVE":DEMO?"DEMO":"COEX",
+                SCB->VTOR,seq,(uint32_t)now,DYNAMIC?"M7":LIVE?"LIVE":DEMO?"DEMO":"COEX",
                 ant,state,ok,ble,session,radar.bound,(int)atomic_get(&linked),
                 (int)atomic_get(&subscribed),sent,errors,ch[0],ch[1],
-                f?f->visible:-1,f?f->peers:-1,f?f->valid:-1);
+                f?f->visible:-1,f && !DYNAMIC?f->peers:-1,f?f->valid:-1);
+#ifdef CONFIG_RADAR_DISCOVERY
+            if (f) for (unsigned i=0;i<2;i++) print_meter(f,i);
+#endif
+            printk("\n");
         }
         seq++;
     }

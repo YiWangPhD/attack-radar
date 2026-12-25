@@ -13,3 +13,6 @@ config RADAR_MAP
     bool "M6.3 session identity tags"
     depends on RADAR_LIVE
 source "Kconfig.zephyr"
+config RADAR_DISCOVERY
+    bool "M7 discovery of approved power meters"
+    depends on RADAR_MAP
