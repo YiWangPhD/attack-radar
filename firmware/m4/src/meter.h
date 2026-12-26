@@ -3,6 +3,14 @@
 #include <stdbool.h>
 #include <string.h>
 
+#if defined(CONFIG_RADAR_FOURTEEN)
+#define METER_LIMIT 14
+#elif defined(CONFIG_RADAR_FOUR)
+#define METER_LIMIT 4
+#else
+#define METER_LIMIT 2
+#endif
+
 #ifndef WINDOW_MS
 #define WINDOW_MS 3000
 #endif
@@ -35,12 +43,12 @@ struct meter {
 struct frame {
     int64_t end;
     int visible, peers, valid, mask;
-    struct bucket b[2];
-    int64_t last[2], stamp[2][3];
-    int value[2][3];
+    struct bucket b[METER_LIMIT];
+    int64_t last[METER_LIMIT], stamp[METER_LIMIT][3];
+    int value[METER_LIMIT][3];
 };
 struct radar {
-    struct meter m[2];
+    struct meter m[METER_LIMIT];
     struct frame history[64];
     unsigned head;
     bool bound, incomplete;
@@ -62,9 +70,9 @@ static inline bool bind_sources(struct radar *r, struct identity a, struct ident
     if (!allowed(a) || (b.num && !allowed(b)) || a.num==b.num) return false;
     memset(r,0,sizeof(*r));
     r->bound=true;
-    for (int i=0;i<2;i++) {
+    for (int i=0;i<METER_LIMIT;i++) {
         struct meter *m=&r->m[i];
-        m->key=i?b:a;
+        m->key=i==0?a:i==1?b:(struct identity){0};
         m->last=m->event=-1;
         for (int j=0;j<3;j++) m->stamp[j]=-1;
         reset_bucket(&m->current);
@@ -85,8 +93,10 @@ static inline void metric(struct meter *m,int j,int v,int64_t ms)
 static inline void ingest(struct radar *r,const struct packet *p)
 {
     if (!r->bound || p->key.type!=11 || !p->key.num) return;
-    struct meter *m=&r->m[p->key.num==r->m[0].key.num?0:1];
-    if (m->key.num!=p->key.num) return;
+    unsigned slot=0;
+    while (slot<METER_LIMIT && r->m[slot].key.num!=p->key.num) slot++;
+    if (slot==METER_LIMIT) return;
+    struct meter *m=&r->m[slot];
     if (!same_key(m->key,p->key)) m->conflict=true;
     if (m->conflict) return;
     struct bucket *b=&m->current;
@@ -128,10 +138,11 @@ static inline void ingest(struct radar *r,const struct packet *p)
 static inline struct frame *finish_second(struct radar *r,int64_t end,bool healthy)
 {
     struct frame *f=&r->history[r->head++%64];
-    *f=(struct frame){.end=end};
+    memset(f,0,sizeof(*f));
+    f->end=end;
     bool complete=r->bound && healthy && !r->incomplete;
     r->incomplete=false;
-    for (int i=0;i<2;i++) {
+    for (int i=0;i<METER_LIMIT;i++) {
         struct meter *m=&r->m[i];
         f->b[i]=m->current;
         reset_bucket(&m->current);

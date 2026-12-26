@@ -1,6 +1,14 @@
 #pragma once
 #include "../../m4/src/meter.h"
 
+#define MAP_VERSION (METER_LIMIT==14?4:1+METER_LIMIT/2)
+#define MAP_PARTS(n) ((2+(MAP_VERSION==4?8:6)*(n)+13)/14)
+#define BODY_SIZE (14*(1+MAP_PARTS(METER_LIMIT)+2*METER_LIMIT))
+
+static inline uint8_t fragment_count(const uint8_t *body)
+{
+    return 2*body[6]+(body[0]==4?1+MAP_PARTS(body[6]):body[0]);
+}
 #define AR_BOARD 0x41520301u
 
 static inline void le16(uint8_t *p,uint16_t v) { p[0]=v; p[1]=v>>8; }
@@ -10,7 +18,7 @@ static inline void encode_status(uint8_t *p,uint16_t session,bool live)
 {
     p[0]=1; p[1]=!live;
     le32(p+2,AR_BOARD); le16(p+6,session);
-    p[8]=0; p[9]=2; p[10]=7; p[11]=0;
+    p[8]=0; p[9]=METER_LIMIT; p[10]=7; p[11]=0;
 }
 
 static inline uint8_t age(int64_t end,int64_t t)
@@ -30,19 +38,19 @@ static inline uint8_t quality(unsigned q)
 
 static inline void encode_snapshot(uint8_t *body,const struct frame *f,bool healthy)
 {
-    memset(body,0,70);
+    memset(body,0,14+28*METER_LIMIT);
     body[0]=1;
     body[1]=healthy;
     le32(body+2,f->end);
     le16(body+12,WINDOW_MS);
-    for (int i=0;i<2;i++) {
+    for (int i=0;i<METER_LIMIT;i++) {
         const struct bucket *b=&f->b[i];
         uint8_t q=quality(b->quality);
         body[10]|=q&64;
         if (f->last[i]<0) continue;
         uint8_t *p=body+14+28*body[6]++;
         p[0]=i+1;
-        p[1]=(i+1)|((q&32)?0:4);
+        p[1]=(METER_LIMIT>2?0:i+1)|((q&32)?0:4);
         p[6]=age(f->end,f->last[i]);
         p[10]=q;
         for (int j=0;j<3;j++) {
@@ -72,14 +80,14 @@ static inline void fragment(uint8_t *out,const uint8_t *body,uint16_t session,
                             uint16_t seq,uint8_t index)
 {
     le16(out,session); le16(out+2,seq);
-    out[4]=index; out[5]=body[0]+2*body[6];
+    out[4]=index; out[5]=fragment_count(body);
     memcpy(out+6,body+14*index,14);
 }
 
 // Synthetic page 16 input uses exactly the same decoder and history as LIVE.
 static inline void simulate(struct radar *r,int64_t now,uint32_t seq)
 {
-    for (int i=0;i<2;i++) {
+    for (int i=0;i<METER_LIMIT;i++) {
         struct packet p={.ms=now-100,.key=r->m[i].key,.rssi=-41-i};
         p.data[0]=16; p.data[1]=seq; p.data[3]=73+i;
         le16(p.data+6,(i && seq%10==9)?0:134+4*i+seq%40);
@@ -87,7 +95,23 @@ static inline void simulate(struct radar *r,int64_t now,uint32_t seq)
     }
 }
 
-// v2 is opt-in. One final 14-byte fragment covers the same ordered rows.
+// Equal weight per measured second, including zero. A cached value has n=0.
+static inline uint16_t minute_watts(const struct radar *r,unsigned slot)
+{
+    uint32_t sum=0, seconds=0;
+    int64_t end=r->history[(r->head-1)%64].end;
+    for (unsigned j=0;j<60 && j<r->head;j++) {
+        const struct frame *f=&r->history[(r->head-1-j)%64];
+        if (end-f->end>=60000) break;
+        const struct bucket *b=&f->b[slot];
+        if (f->visible<0 || !b->n[0] || (b->quality&CONFLICT)) continue;
+        sum+=((uint32_t)b->sum[0]*256u+b->n[0]/2u)/b->n[0];
+        seconds++;
+    }
+    return seconds?(sum+128*seconds)/(256*seconds):UINT16_MAX;
+}
+
+// v4 pads only the final fragment, preserving v2/v3 fixed layouts.
 static inline uint32_t meter_tag(uint16_t sid, struct identity k)
 {
     uint32_t h=2166136261u;
@@ -98,9 +122,9 @@ static inline uint32_t meter_tag(uint16_t sid, struct identity k)
 
 static inline void append_map(uint8_t *body,const struct radar *r,uint16_t sid)
 {
-    body[0]=2;
+    body[0]=MAP_VERSION;
     uint8_t *map=body+14+28*body[6];
-    memset(map,0,14);
+    memset(map,0,14*(MAP_VERSION==4?MAP_PARTS(body[6]):MAP_VERSION-1));
     map[0]=1;
     map[1]=body[6];
     for (unsigned i=0;i<body[6];i++) {
@@ -108,5 +132,6 @@ static inline void append_map(uint8_t *body,const struct radar *r,uint16_t sid)
         uint8_t *p=map+2+6*i;
         p[0]=k.type; p[1]=k.tx;
         le32(p+2,meter_tag(sid,k));
+        if (MAP_VERSION==4) le16(map+2+6*body[6]+2*i,minute_watts(r,body[14+28*i]-1));
     }
 }

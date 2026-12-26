@@ -1,0 +1,10 @@
+&code_partition { reg = <0x26000 0x83000>; };
+/delete-node/ &storage_partition;
+&flash0 {
+    partitions {
+        storage_partition: partition@a9000 {
+            label = "storage";
+            reg = <0xa9000 0x4000>;
+        };
+    };
+};

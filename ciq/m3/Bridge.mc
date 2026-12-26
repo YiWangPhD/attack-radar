@@ -14,9 +14,18 @@ class BridgeApp extends Application.AppBase {
         var field=new BridgeField(link);
         // Offline tests inject notification bytes without registering a radio profile.
         if (!DEMO) { link.begin(); }
+        if (link.universal()) { return [field,new ReceiverTap(field)]; }
         return [field];
     }
     function onStop(state) as Void { if (link!=null) { link.stop(); } }
+}
+
+class ReceiverTap extends WatchUi.InputDelegate {
+    var field;
+    function initialize(f) { InputDelegate.initialize(); field=f; }
+    function onTap(evt as WatchUi.ClickEvent) as Boolean {
+        return field.tapReceiver(evt.getCoordinates()[1],System.getTimer());
+    }
 }
 
 class LocalHistory {
@@ -136,11 +145,14 @@ class BridgeField extends RadarField {
         for (var n=0;n<(sizes as Array).size();n++) {
             var font=(sizes as Array)[n];
             if (dc.getFontHeight(font)<=height && dc.getTextWidthInPixels(value,font)<=width) {
-                text(dc,x,y,width,font,color,value);
+                // The font already fits. Avoid another stack frame on Edge.
+                dc.setColor(color,Graphics.COLOR_TRANSPARENT);
+                dc.drawText(x,y,font,value,Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
                 return;
             }
         }
-        text(dc,x,y,width,Graphics.FONT_XTINY,color,"--");
+        dc.setColor(color,Graphics.COLOR_TRANSPARENT);
+        dc.drawText(x,y,Graphics.FONT_XTINY,"--",Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
     }
     function tableLine(dc,y,height,cells as Array<String>,color) {
         var w=dc.getWidth();
@@ -208,6 +220,82 @@ class BridgeField extends RadarField {
         dc.drawBitmap((w*edges[1]/100-badge.getWidth())/2,
             top+(r-badge.getHeight())/2,badge);
     }
+    // Store snapshot row indexes so the selected rider keeps its own icon.
+    var selected as Array<Number> = [-1,-1,-1,-1];
+    var scores as Array<Number> = [-3,-3,-3,-3];
+    function rankPeers(f as Frames,b as ByteArray,count,own,elapsed) {
+        var peers=0, attack=-1, best=-2;
+        for (var j=0;j<4;j++) { selected[j]=-1; scores[j]=-3; }
+        for (var k=0;k<count;k++) {
+            var i=14+28*k;
+            if (b[i]==own) { continue; }
+            var age=b[i+6]*100+elapsed;
+            var score=-2;
+            if ((b[i+1]&4)==0 || age>=3000) {
+                if (own==null || age>=10000) { continue; }
+            } else {
+                peers++;
+                score=u16(b,16+34*count+2*k);
+                if (score==65535) { score=-1; }
+            }
+            for (var pos=0;pos<4;pos++) {
+                if (score<=scores[pos]) { continue; }
+                for (var n=3;n>pos;n--) {
+                    scores[n]=scores[n-1]; selected[n]=selected[n-1];
+                }
+                scores[pos]=score; selected[pos]=k;
+                break;
+            }
+        }
+        // A lower-ranked surge can replace fourth place, never duplicate a leader.
+        if (peers>4) {
+            for (var x=0;x<count;x++) {
+                if (x==selected[0] || x==selected[1] || x==selected[2]) { continue; }
+                var row=14+28*x, effort=f.efforts[x];
+                if (b[row]==own || effort==null || effort.source!=b[row] ||
+                    effort.badge!=4 || oldRow(b,row,elapsed)) { continue; }
+                var watts=u16(b,16+34*count+2*x);
+                if (watts!=65535 && watts>best) { attack=x; best=watts; }
+            }
+            if (attack>=0) { selected[3]=attack; }
+        }
+        return peers;
+    }
+    var painted=null, pageStart=0, tapHeight=0, allowSwitch=false;
+    function tapReceiver(y,now) {
+        if (tapHeight<=0 || !link.phase.equals("Scan")) { return false; }
+        var list=link.receivers;
+        if (painted!=null && list.manual) {
+            var idx=(y*6/tapHeight).toNumber()-1;
+            if (idx>=0 && idx<painted.size()) { link.choose((painted as Array)[idx],now); }
+            else if (idx==4) { pageStart+=4; }
+            painted=null;
+            return true;
+        }
+        if (allowSwitch && y>=tapHeight-tapHeight/10) {
+            list.manual=true;
+            allowSwitch=false;
+            return true;
+        }
+        return false;
+    }
+    function drawReceivers(dc,now) {
+        var list=link.receivers;
+        list.expire(now);
+        var w=dc.getWidth(), h=tapHeight/6;
+        if (pageStart>=list.rows.size()) { pageStart=0; }
+        painted=[];
+        fitLabel(dc,w/2,h/2,w-4,h,MINT,"Select Radar");
+        for (var i=pageStart;i<list.rows.size() && i<pageStart+4;i++) {
+            var row=(list.rows as Array)[i] as Array;
+            var y=(i-pageStart+1)*h;
+            dc.setColor(i%2==0 ? 0x1C364A : 0x102636,INK);
+            dc.fillRectangle(0,y,w,h-1);
+            fitLabel(dc,w/2,y+h/2,w-4,h,WHITE,row[0]+"   "+row[2].toString()+" dBm");
+            painted.add(row[0]);
+        }
+        fitLabel(dc,w/2,5*h+h/2,w-4,h,MINT,list.rows.size()>4 ? "Next >" : "Scanning...");
+    }
     function dashboard(dc,f as Frames,now,phase) as Number {
         var h=dc.getHeight(), w=dc.getWidth(), band=h/10;
         var ok=f.usable(now), b=f.latest.body as ByteArray;
@@ -216,24 +304,27 @@ class BridgeField extends RadarField {
             b=preview(b,f.last); count=4;
         }
         // Use the same match for the footer and the peer list. AVG keeps all sources.
-        var mapped=IS_M63 && f.version==2;
+        var mapped=IS_M63 && f.version>=2;
         var own=mapped ? currentSource(f,now) : null;
         var shown=0, total=0, onlineShown=0;
         var elapsed=mapped && ok ? now-f.arrival : 0;
+        if (f.version==4) { total=rankPeers(f,b,count,own,elapsed); }
         var r=(h-2*band)/6;
         tableLine(dc,band/2,band,["ACT","W","rpm","dBm"],PALE);
         var mine=IS_M63 ? selfIcon(now) : -1;
         drawRow(dc,band,r,[mine<0 ? "ME" : "",val(rider.powerW),val(rider.cadenceRpm),""],0x003366,WHITE);
         if (mine>=0) { paintIcon(dc,w,band,r,mine); }
         drawRow(dc,band+r,r,averageAt(b,count,elapsed),0x006666,WHITE);
+        if (f.version==4) { count=4; }
         for (var k=0;k<count;k++) {
-            var i=14+28*k;
+            var i=14+28*(f.version==4 ? selected[k] : k);
+            if (i<14) { break; }
             if (mapped ? b[i]==own : (f.mode==0 && (b[i+1]&3)==1)) { continue; }
             var ageMs=b[i+6]*100+elapsed;
             var offline=mapped && ((b[i+1]&4)==0 || ageMs>=3000);
             // Only a confirmed peer gets a temporary offline row.
             if (offline && (own==null || ageMs>=10000)) { continue; }
-            if (!offline) { total++; }
+            if (f.version!=4 && !offline) { total++; }
             if (shown>=4) { continue; }
             var stale=oldRow(b,i,now-f.arrival);
             // Mapped rows warn only on RX silence. Keep metric ages for badges.
@@ -249,7 +340,7 @@ class BridgeField extends RadarField {
             var icon=-1;
             if (f.mode==1) { icon=shown; }
             else if (!stale) {
-                var effort=f.efforts[mapped ? k : shown];
+                var effort=f.efforts[mapped ? (i-14)/28 : shown];
                 if (effort!=null && effort.source==b[i]) { icon=effort.badge; }
             }
             if (icon>=0) { cells[0]=""; }
@@ -261,6 +352,15 @@ class BridgeField extends RadarField {
         // Keep the last band available for event messages.
         var status=f.modeText()+"  "+phase;
         if (mapped) { status=mapLabel(f,now,own); }
+        if (link.universal()) {
+            var id=link.receivers.selected;
+            if (id==null) { id=link.receivers.saved; }
+            if (id!=null) {
+                var detail=ok && mapped ? status.substring(4,status.length()) : phase;
+                status=id.substring(4,8)+" "+detail;
+            }
+            if (allowSwitch) { status="Tap: select Radar"; }
+        }
         if (ok) { status+="  "+onlineShown+"/"+total; }
         fitLabel(dc,w/2,h-band/2,w-4,band,ok ? MINT : 0xFFCC66,status);
         return shown;
@@ -269,6 +369,15 @@ class BridgeField extends RadarField {
         var f=link.frames;
         var now=System.getTimer();
         dc.setColor(WHITE,INK); dc.clear();
+        if (link.universal()) {
+            tapHeight=dc.getHeight();
+            painted=null;
+            allowSwitch=false;
+            if (link.phase.equals("Scan")) {
+                if (link.receivers.manual) { drawReceivers(dc,now); return; }
+                allowSwitch=link.receivers.saved!=null && link.offlineSince!=null && now-link.offlineSince>=30000;
+            }
+        }
         var title=IS_M5 ? "M5 "+f.modeText() : "M3 DEMO";
         var phase=link.phase.equals("Stream") ? (f.expired ? "Stale" : (IS_M5 ? "On" : "Demo")) : link.phase;
         if (IS_M5) { dashboard(dc,f,now,phase); return; }

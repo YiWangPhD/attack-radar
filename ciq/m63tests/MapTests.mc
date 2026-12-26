@@ -132,6 +132,94 @@ function photoSwitch(logger) {
 }
 
 (:test)
+function fourteenMeters(logger) {
+    var l=new Link(), status=m5Status(0), f=l.frames;
+    status[0]=4; status[9]=14;
+    Test.assert(l.verifyStatus(status));
+    feedM5(l,m81seq30(),1000);
+    Test.assert(f.mapReady(1000) && f.latest.body[6]==0);
+    feedM5(l,m81seq44(),15000);
+    Test.assert(f.mapReady(15000) && f.latest.body[6]==14);
+    for (var j=1;j<=14;j++) { Test.assert(f.sourceFor(1000+j,15000)==j); }
+    var field=new CaptureRadar(l);
+    var dc=Toybox.Graphics.createBufferedBitmap({:width=>246,:height=>322}).get().getDc();
+    field.measuredAt=15000; field.activeNumber=1014;
+    Test.assert(field.dashboard(dc,f,15000,"On")==4);
+    Test.assert(field.avg[1].equals("150") && field.footer.equals("MAP P14  4/13"));
+    Test.assert(field.peer[0].equals("P10"));
+    field.activeNumber=1001;
+    Test.assert(field.dashboard(dc,f,15000,"On")==4 && field.peer[0].equals("P11"));
+    // An instantaneous spike alone must not reorder the rolling averages.
+    f.latest.body[44]=255; f.latest.body[45]=3;
+    field.dashboard(dc,f,15000,"On");
+    Test.assert(field.selected[0]==13 && field.selected[3]==10);
+    f.efforts[13].badge=4;
+    f.efforts[1].badge=4;
+    f.efforts[2].badge=4;
+    field.dashboard(dc,f,15000,"On");
+    Test.assert(field.selected[0]==13 && field.selected[3]==2);
+    f.efforts[2].badge=-1;
+    field.dashboard(dc,f,15000,"On");
+    Test.assert(field.selected[3]==1 && field.peer[1].equals("1023"));
+    f.efforts[1].badge=-1;
+    field.dashboard(dc,f,15000,"On");
+    Test.assert(field.selected[3]==10);
+    f.latest.body[14+13*28+1]=0;
+    Test.assert(field.dashboard(dc,f,15000,"On")==4 && field.peer[0].equals("P10"));
+    Test.assert(field.footer.equals("MAP P01  4/12"));
+    return true;
+}
+
+(:test)
+function fourMeterPaint(logger) {
+    var l=new Link(), status=m5Status(0);
+    status[0]=3; status[9]=4;
+    Test.assert(l.verifyStatus(status));
+    feedM5(l,m63four21(),1000);
+    var canvas=Toybox.Graphics.createBufferedBitmap({:width=>246,:height=>322}).get();
+    var field=new BridgeField(l);
+    Test.assert(field.dashboard(canvas.getDc(),l.frames,1000,"On")==4);
+    var packets=m63four22();
+    packets[10][19]=1; // nonzero v3 padding
+    feedM5(l,packets,2000);
+    Test.assert(!l.frames.mapReady(2000));
+    return true;
+}
+
+(:test)
+function fourMeters(logger) {
+    var l=new Link(), f=l.frames, status=m5Status(0);
+    status[0]=3;
+    Test.assert(!l.verifyStatus(status));
+    status[9]=4;
+    Test.assert(l.verifyStatus(status));
+    feedM5(l,m63four20(),1000);
+    Test.assert(f.mapReady(1000) && f.latest.body[6]==0);
+    feedM5(l,m63four21(),2000);
+    for (var n=1;n<=4;n++) { Test.assert(f.sourceFor(111*n,2000)==5-n); }
+    var dc=Toybox.Graphics.createBufferedBitmap({:width=>246,:height=>322}).get().getDc();
+    var field=new CaptureRadar(l);
+    field.measuredAt=2000; field.activeNumber=111;
+    Test.assert(field.dashboard(dc,f,2000,"On")==3 && field.footer.equals("MAP P04  3/3"));
+    Test.assert(field.avg[1].equals("150") && field.avg[2].equals("81"));
+    field.activeNumber=444;
+    Test.assert(field.dashboard(dc,f,2000,"On")==3 && field.peer[1].equals("0"));
+    field.activeNumber=null;
+    Test.assert(field.dashboard(dc,f,2000,"On")==4);
+    var parts=m63four22();
+    l.receivePacket(parts[10],3000);
+    Test.assert(f.sourceFor(111,3000)==4);
+    for (var k=9;k>=0;k--) { l.receivePacket(parts[k],3000); }
+    Test.assert(f.last==22);
+    feedM5(l,m63four23(),4000);
+    feedM5(l,m63four24(),5000);
+    Test.assert(f.sourceFor(222,5000)==null && f.sourceFor(111,5000)==4);
+    feedM5(l,m63four25(),6000);
+    Test.assert(f.sourceFor(222,6000)==3);
+    return true;
+}
+
+(:test)
 function rxOnlyWarning(logger) {
     var dc=Toybox.Graphics.createBufferedBitmap({:width=>246,:height=>322}).get().getDc();
     var l=mappedLink(), field=new CaptureRadar(l), f=l.frames;

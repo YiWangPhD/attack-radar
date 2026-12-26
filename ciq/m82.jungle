@@ -1,0 +1,2 @@
+project.manifest = m63.xml
+base.sourcePath = source;live;../build/m82-config;m3

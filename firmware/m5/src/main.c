@@ -13,6 +13,7 @@
 #include "ant_key_manager.h"
 #include "discovery.h"
 #define DYNAMIC IS_ENABLED(CONFIG_RADAR_DISCOVERY)
+BUILD_ASSERT(CONFIG_ANT_TOTAL_CHANNELS_ALLOCATED >= METER_LIMIT+1);
 static struct discovery roster;
 
 static struct radar radar;
@@ -22,7 +23,7 @@ K_MSGQ_DEFINE(commands, 48, 4, 1);
 
 static void radio_event(ant_evt_t *e)
 {
-    if (e->channel>2) return;
+    if (e->channel>METER_LIMIT) return;
     if (!e->channel && (e->event==EVENT_CHANNEL_CLOSED || e->event==EVENT_RX_SEARCH_TIMEOUT))
         atomic_set(&closed,1);
     if (!IS_ENABLED(CONFIG_RADAR_LIVE) || e->event!=EVENT_RX) return;
@@ -46,7 +47,7 @@ static void radio_event(ant_evt_t *e)
         } else if (DYNAMIC) {
             discover(&roster,&radar,p.key);
         } else if (radar.bound && p.key.type==11 && p.key.num) {
-            for (int i=0;i<2;i++) {
+            for (int i=0;i<METER_LIMIT;i++) {
                 struct meter *m=&radar.m[i];
                 if (m->key.num==p.key.num && !same_key(m->key,p.key)) m->conflict=true;
             }
@@ -73,7 +74,7 @@ static int start_scan(void)
     if (ant_plus_key_set(0)) return 3;
     if (ant_lib_config_set(ANT_LIB_CONFIG_MESG_OUT_INC_RSSI |
                            ANT_LIB_CONFIG_MESG_OUT_INC_DEVICE_ID)) return 4;
-    for (int n=0;n<3;n++) {
+    for (int n=0;n<=METER_LIMIT;n++) {
         ch.channel_number=search.channel_number=n;
         if (n) { ch.ext_assign=0; ch.channel_period=8182; }
         if (ant_channel_init(&ch)) return 5;
@@ -137,22 +138,24 @@ static void receive(const struct device *usb, void *ctx)
     }
 }
 
-static bool parse_ids(const char *s,struct identity *a,struct identity *b,int count)
+static unsigned parse_ids(const char *s,struct identity *keys,unsigned limit)
 {
-    unsigned v[4]={0};
-    for (int i=0;i<count;i++) {
-        while (*s>='0' && *s<='9') {
-            v[i]=10*v[i]+(*s++-'0');
-            if (v[i]>(i%2?255:65534)) return false;
+    for (unsigned i=0;i<limit;i++) {
+        unsigned v[2]={0};
+        for (unsigned j=0;j<2;j++) {
+            while (*s>='0' && *s<='9') {
+                v[j]=10*v[j]+(*s++-'0');
+                if (v[j]>(j?255:65534)) return 0;
+            }
+            if (!v[j] || (!j && *s++!=' ')) return 0;
         }
-        if (!v[i] || *s!=(i==count-1?0:' ')) return false;
-        if (i!=count-1) s++;
+        keys[i]=(struct identity){v[0],11,v[1]};
+        for (unsigned j=0;j<i;j++) if (keys[i].num==keys[j].num) return 0;
+        if (!*s) return i+1;
+        if (*s++!=' ') return 0;
     }
-    *a=(struct identity){v[0],11,v[1]};
-    *b=(struct identity){v[2],11,v[3]};
-    return a->num!=b->num;
+    return 0;
 }
-
 
 #include "radio.inc"
 
@@ -169,7 +172,7 @@ static void print_meter(const struct frame *f,unsigned i)
 {
     const struct bucket *b=&f->b[i];
     // Opened slots and approved identities are immutable for this session.
-    char role=i>=roster.opened?'-':same_key(roster.pending[i],roster.approved[0])?'A':'B';
+    char role=i>=roster.opened?'-':roster.automatic?'P':'A'+member(&roster,roster.pending[i]);
     printk(" d%u=%c,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
         i+1,role,b->rx,b->page,b->rx16,b->rx16?b->event16:-1,
         b->rx16?b->raw_w:-1,b->rx16?b->raw_rpm:-1,b->raw_zero,b->new_zero,
@@ -182,14 +185,24 @@ static void print_meter(const struct frame *f,unsigned i)
 int main(void)
 {
     const struct device *usb=DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
-    if (!device_is_ready(usb) || uart_irq_callback_user_data_set(usb,receive,NULL)) return -1;
-    uart_irq_rx_enable(usb);
+    bool console=device_is_ready(usb) && !uart_irq_callback_user_data_set(usb,receive,NULL);
+    if (console) uart_irq_rx_enable(usb);
+    else if (!IS_ENABLED(CONFIG_RADAR_STANDALONE)) return -1;
+#ifdef CONFIG_RADAR_STANDALONE
+    start_automatic(&roster,&radar);
+#endif
     do { session=sys_rand32_get(); } while (!session);
     encode_status(info,session,LIVE);
-    if (IS_ENABLED(CONFIG_RADAR_MAP)) info[0]=2;
+    if (IS_ENABLED(CONFIG_RADAR_MAP)) info[0]=MAP_VERSION;
     if (!LIVE) bind_pair(&radar,(struct identity){1,11,5},(struct identity){2,11,5});
     int ant=DEMO?0:start_scan();
+#ifdef CONFIG_RADAR_OPEN
+    set_receiver_name(NRF_FICR->DEVICEID[0],NRF_FICR->DEVICEID[1]);
+#endif
     int ble=bt_enable(NULL);
+#ifdef CONFIG_BT_APP_PASSKEY
+    if (!ble) ble=secure_init();
+#endif
     int64_t next=k_uptime_get()+1000;
     uint32_t seq=0;
     for (;;) {
@@ -201,35 +214,43 @@ int main(void)
                 NRF_POWER->GPREGRET=0x57;
                 sys_reboot(SYS_REBOOT_COLD);
             }
-            struct identity a,b;
-            if (DYNAMIC && !radar.bound && !ant && !strncmp(line,"ALLOW ",6) &&
-                parse_ids(line+6,&a,&b,4)) {
+#ifdef CONFIG_BT_APP_PASSKEY
+            if (!ble && !strcmp(line,"AR-M82-FORGET-CONFIRM")) {
+                bt_le_adv_stop();
+                if (!bt_unpair(BT_ID_DEFAULT,BT_ADDR_LE_ANY)) sys_reboot(SYS_REBOOT_COLD);
+                atomic_set(&advertise,1);
+            }
+#endif
+            struct identity keys[METER_LIMIT];
+            unsigned count;
+            if (!IS_ENABLED(CONFIG_RADAR_STANDALONE) && DYNAMIC && !radar.bound && !ant && !strncmp(line,"ALLOW ",6) &&
+                (count=parse_ids(line+6,keys,METER_LIMIT))>=2) {
                 k_spinlock_key_t guard=k_spin_lock(&lock);
-                authorize_pair(&roster,&radar,a,b);
+                authorize_list(&roster,&radar,keys,count);
                 k_spin_unlock(&lock,guard);
             }
             if (!DYNAMIC && LIVE && !radar.bound && !ant && !strncmp(line,"BIND ",5) &&
-                parse_ids(line+5,&a,&b,4)) {
-                ant=configure_meters(a,b);
+                parse_ids(line+5,keys,2)==2) {
+                ant=configure_meters(keys[0],keys[1]);
                 if (!ant) {
                     k_spinlock_key_t guard=k_spin_lock(&lock);
-                    bind_pair(&radar,a,b);
+                    bind_pair(&radar,keys[0],keys[1]);
                     k_spin_unlock(&lock,guard);
                 }
             }
         }
-        if (DYNAMIC && radar.bound && !ant && roster.opened<2) ant=open_discovered();
+        if (DYNAMIC && radar.bound && !ant && roster.opened<roster.count) ant=open_discovered();
         int64_t now=k_uptime_get();
         if (now<next) {
             if (!ble && radar.bound) radio_step(now,NULL,false,0);
             k_msleep(2);
             continue;
         }
-        uint8_t state=0, ch[2]={0};
+        uint8_t state=0, ch[METER_LIMIT]={0};
         bool ok=DEMO || (!ant && !atomic_get(&closed) && !ant_channel_status_get(0,&state)
             && (state&STATUS_CHANNEL_STATE_MASK)==STATUS_SEARCHING_CHANNEL);
         if (LIVE && radar.bound) {
-            for (int i=0;i<2;i++) {
+            for (int i=0;i<METER_LIMIT;i++) {
                 if (DYNAMIC && (unsigned)i>=roster.opened) continue;
                 if (ant_channel_status_get(i+1,&ch[i]) || ch[i]<STATUS_SEARCHING_CHANNEL) ok=false;
             }
@@ -243,16 +264,30 @@ int main(void)
         k_spin_unlock(&lock,guard);
         if (!ble && f) radio_step(now,f,ok,seq);
         uint32_t dtr=0;
-        uart_line_ctrl_get(usb,UART_LINE_CTRL_DTR,&dtr);
+        if (console) uart_line_ctrl_get(usb,UART_LINE_CTRL_DTR,&dtr);
         if (dtr) {
             printk("AR M5 part=%x id=%08x%08x vtor=%08x seq=%u ms=%u mode=%s ant=%d state=%u ok=%d ble=%d sid=%u bound=%d link=%d sub=%d sent=%u err=%u ch=%u/%u counts=%d/%d/%d",
                 NRF_FICR->INFO.PART,NRF_FICR->DEVICEID[1],NRF_FICR->DEVICEID[0],
-                SCB->VTOR,seq,(uint32_t)now,DYNAMIC?"M7":LIVE?"LIVE":DEMO?"DEMO":"COEX",
+                SCB->VTOR,seq,(uint32_t)now,IS_ENABLED(CONFIG_RADAR_OPEN)?"M83":IS_ENABLED(CONFIG_BT_APP_PASSKEY)?"M82":METER_LIMIT==14?"M81":IS_ENABLED(CONFIG_RADAR_STANDALONE)?"M8":DYNAMIC?(METER_LIMIT==4?"M72":"M7"):LIVE?"LIVE":DEMO?"DEMO":"COEX",
                 ant,state,ok,ble,session,radar.bound,(int)atomic_get(&linked),
                 (int)atomic_get(&subscribed),sent,errors,ch[0],ch[1],
                 f?f->visible:-1,f && !DYNAMIC?f->peers:-1,f?f->valid:-1);
 #ifdef CONFIG_RADAR_DISCOVERY
-            if (f) for (unsigned i=0;i<2;i++) print_meter(f,i);
+#ifdef CONFIG_RADAR_FOUR
+#ifdef CONFIG_RADAR_STANDALONE
+            printk(" extra=%u",ch[2]);
+            for (unsigned i=3;i<METER_LIMIT;i++) printk("/%u",ch[i]);
+            printk(" auto=%u",METER_LIMIT);
+#ifdef CONFIG_BT_APP_PASSKEY
+            bool saved=false;
+            if (!ble) bt_foreach_bond(BT_ID_DEFAULT,found_bond,&saved);
+            printk(" saved=%d auth=%d",saved,(int)atomic_get(&authenticated));
+#endif
+#else
+            printk(" extra=%u/%u approved=%u",ch[2],ch[3],roster.count);
+#endif
+#endif
+            if (f) for (unsigned i=0;i<METER_LIMIT;i++) print_meter(f,i);
 #endif
             printk("\n");
         }

@@ -16,3 +16,16 @@ source "Kconfig.zephyr"
 config RADAR_DISCOVERY
     bool "M7 discovery of approved power meters"
     depends on RADAR_MAP
+config RADAR_FOUR
+    bool "Four approved meters with BLE v3"
+    depends on RADAR_DISCOVERY
+config RADAR_STANDALONE
+    bool "Standalone discovery of up to four Bicycle Power devices"
+    depends on RADAR_FOUR
+config RADAR_FOURTEEN
+    bool "M8.1: 14 dedicated ANT channels plus discovery"
+    depends on RADAR_STANDALONE
+
+config RADAR_OPEN
+    bool "M8.3 universal receiver"
+    depends on RADAR_FOURTEEN && !BT_SMP

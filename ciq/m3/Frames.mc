@@ -33,19 +33,24 @@ class Parts {
     function valid(caps,version) {
         var b=body as ByteArray;
         var flags=b[1];
-        if (b[0]!=version || flags>7 || 2*b[6]+version!=total || u16(b,12)==0 ||
+        if (b[0]!=version || flags>7 || 2*b[6]+(version==4 ? 1+(15+8*b[6])/14 : version)!=total || u16(b,12)==0 ||
             (u16(b,10)&0xff3f)!=0 || ((b[10]&128)!=0 && (flags&2)==0) ||
             ((flags&1)!=0 && (caps&1)==0)) { return false; }
-        if (version==2) {
+        if (version>=2) {
             var pos=14+28*b[6];
             if (b[pos]!=1 || b[pos+1]!=b[6]) { return false; }
-            for (var j=0;j<2;j++) {
-                var off=pos+2+6*j;
-                if (j<b[6]) {
-                    if (b[off]!=11 || b[off+1]==0 || b[14+28*j]>2) { return false; }
-                } else if (u16(b,off)!=0 || word32(b,off+2)!=0) { return false; }
+            var limit=version==4 ? 14 : (version==3 ? 4 : 2);
+            if (b[6]>limit) { return false; }
+            for (var pad=pos+2+(version==4 ? 8 : 6)*b[6];pad<14*total;pad++) {
+                if (b[pad]!=0) { return false; }
             }
-            if (b[6]==2 && word32(b,pos+4)==word32(b,pos+10)) { return false; }
+            for (var j=0;j<b[6];j++) {
+                var off=pos+2+6*j;
+                if (b[off]!=11 || b[off+1]==0 || b[14+28*j]>limit) { return false; }
+                for (var prior=0;prior<j;prior++) {
+                    if (word32(b,pos+4+6*prior)==word32(b,off+2)) { return false; }
+                }
+            }
         }
         var prev=0, vis=0, peers=0, watts=0, own=0;
         var known=(caps&4)!=0;
@@ -111,19 +116,19 @@ class EffortWindow {
 }
 
 class Frames {
-    var efforts as Array = new [4];
+    var efforts as Array = new [14];
     function trackEffort(buf as ByteArray,continuous) {
         var n=0;
-        if (continuous==false || buf[7]==255) { efforts=new [4]; }
+        if (continuous==false || buf[7]==255) { efforts=new [14]; }
         if (buf[7]==255) { return; }
-        for (var k=0;k<buf[6] && n<4;k++) {
+        for (var k=0;k<buf[6] && n<efforts.size();k++) {
             var i=14+28*k;
-            if (version!=2 && (buf[i+1]&3)==1) { continue; }
+            if (version<2 && (buf[i+1]&3)==1) { continue; }
             if (efforts[n]==null) { efforts[n]=new EffortWindow(); }
             efforts[n].observe(buf,i);
             n++;
         }
-        for (;n<4;n++) { efforts[n]=null; }
+        for (;n<efforts.size();n++) { efforts[n]=null; }
     }
     var version=0, sid=null, capacity=0, caps=0, mode=null, scope=null;
     var first=new Parts(), second=new Parts(), latest=new Parts();
@@ -136,14 +141,15 @@ class Frames {
         mapped=null; alignment=null; residual=null; offset=null;
     }
     function reset() {
-        efforts=new [4];
+        efforts=new [14];
         mode=null; scope=null; capacity=0; caps=0;
         version=0; sid=null; last=null; high=null; arrival=null; board=null;
         first.seq=null; second.seq=null; latest.seq=null;
         pendingSince=null; validNow=false; expired=false; clearClock();
     }
     function acceptStatus(p as ByteArray?,boardId) {
-        if (p==null || p.size()!=12 || (p[0]!=1 && !(IS_M63 && p[0]==2 && p[1]==0 && p[8]==0 && p[9]==2 && p[10]==7)) ||
+        if (p==null || p.size()!=12 || (p[0]!=1 && !(IS_M63 && p[1]==0 && p[8]==0 && p[10]==7 &&
+            ((p[0]==2 && p[9]==2) || (p[0]==3 && p[9]==4) || (p[0]==4 && p[9]==14)))) ||
             p[1]>1 || (!IS_M5 && p[1]!=1) ||
             word32(p,2)!=boardId || u16(p,6)==0 || p[8]>1 ||
             p[9]<1 || p[9]>20 || p[10]>7 || p[11]!=0) { reset(); return false; }
@@ -156,7 +162,7 @@ class Frames {
     // Never cache an identity separately from its complete snapshot.
     function mapReady(now) {
         // latest contains both rows and tags. In-flight fragments only touch first/second.
-        return version==2 && usable(now);
+        return version>=2 && usable(now);
     }
     function sourceFor(number,now) {
         if (!mapReady(now) || number==null || number<=0 || number>=65535) { return null; }
@@ -179,7 +185,7 @@ class Frames {
     }
     function usable(now) {
         // Painting can precede tick(). Expire rows and their tags together.
-        if (version==2 && pendingSince!=null && now-pendingSince>=1000) { return false; }
+        if (version>=2 && pendingSince!=null && now-pendingSince>=1000) { return false; }
         return validNow && arrival!=null && now-arrival>=0 && now-arrival<3000 &&
             (latest.body as ByteArray)[7]!=255;
     }
@@ -206,7 +212,8 @@ class Frames {
         var part=(s==high ? first : second) as Parts;
         if (part.seq!=s) { part.start(s,p[5]); }
         if (part.total==0) { bad++; lastError="X"; validNow=false; return false; }
-        if (part.total<version || part.total%2!=version%2 || part.total>version+2*capacity || !part.add(p)) {
+        if ((version==4 ? (part.total<2 || part.total>38) :
+            (part.total<version || part.total%2!=version%2 || part.total>version+2*capacity)) || !part.add(p)) {
             part.total=0; bad++; lastError="F"; validNow=false; return false;
         }
         if (part.count!=part.total) { return false; }

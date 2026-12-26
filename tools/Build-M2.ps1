@@ -1,5 +1,7 @@
-param([ValidateSet('Demo','Test','Live')][string]$Mode='Demo',[switch]$Run,[switch]$M3,[switch]$M5,[switch]$M61,[switch]$M63)
+param([ValidateSet('Demo','Test','Live')][string]$Mode='Demo',[switch]$Run,[switch]$M3,[switch]$M5,[switch]$M61,[switch]$M63,[switch]$M82,[switch]$M83)
 $ErrorActionPreference='Stop'
+if ($M82 -and $M83) { throw 'Choose one receiver version' }
+if ($M82 -or $M83) { $M63=$true }
 if ($M63 -and ($M5 -or $M3 -or $M61 -or $Mode -eq 'Demo')) { throw 'Use M63 alone with Live or Test' }
 if ($M61 -and ($M3 -or $M5 -or $Mode -eq 'Demo')) { throw 'Use M61 alone with Live or Test' }
 if ($M3 -and $M5) { throw 'Select one bridge version' }
@@ -16,6 +18,15 @@ if ($M3) {
 if ($M5) { $out=Join-Path $root "build\m5-ciq\$Mode" }
 if ($M63) { $out=Join-Path $root "build\m63-ciq\$Mode" }
 if ($M61) { $out=Join-Path $root "build\m61-ciq\$Mode" }
+if ($M83) { $out=Join-Path $root "build/m83-ciq/$Mode" }
+if ($M82) {
+    $out=Join-Path $root "build/m82-ciq/$Mode"
+    $line=Get-Content "$root/.local/radar82.h" | Where-Object { $_ -like '#define RADAR_TAG *' }
+    if ([string]$line -notmatch '^#define RADAR_TAG "(R[A-F0-9]{6})"$') { throw 'Build M82 firmware first' }
+    $tag=$Matches[1]
+    New-Item -ItemType Directory -Path "$root/build/m82-config" -Force | Out-Null
+    ('const IS_M5=true; const IS_M63=true; const RADAR_NAME="'+$tag+'";') | Set-Content "$root/build/m82-config/Version.mc" -Encoding ascii
+}
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $prg=Join-Path $out 'AttackRadar.prg'
 if ($M3) { $prg=Join-Path $out 'RadarM3.prg' }
@@ -33,6 +44,8 @@ try {
     if ($M5) { $project=if ($Mode -eq 'Test') { 'm5test' } else { 'm5' } }
     if ($M63) { $project=if ($Mode -eq 'Test') { 'm63test' } else { 'm63' } }
     if ($M61) { $project=if ($Mode -eq 'Test') { 'm61test' } else { 'm61' } }
+    if ($M83) { $project=if ($Mode -eq 'Test') { 'm83test' } else { 'm83' } }
+    if ($M82) { $project=if ($Mode -eq 'Test') { 'm82test' } else { 'm82' } }
     & "$sdk\bin\monkeyc.bat" -d edge840 -f "$root\ciq\$project.jungle" -y $settings.'monkeyC.developerKeyPath' -o $prg -w @flags
     if ($LASTEXITCODE -ne 0 -or !(Test-Path $prg)) { throw 'Build failed' }
     Write-Output $prg
