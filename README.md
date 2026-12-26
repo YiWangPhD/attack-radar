@@ -1,5 +1,11 @@
 # Attack Radar
 
+[Garmin Edge 840 手动安装与更新指南](docs/garmin-install.md) · 将 Attack Radar 数据字段复制到码表
+
+[Edge 触屏骑行界面设计](docs/edge-ui.md) · 机型分组、骑手行数与 60 秒功率图
+
+[12 种骑行行为图标与配字设计说明](docs/edge-behavior-icons.html) · 下载 HTML 后用浏览器打开，可单独转发
+
 **v0.6.0-alpha.2 · M5-C 头像演示与 Confirmation 离线娱乐提醒**
 
 团骑功率采集与 Garmin Edge 840 数据字段。nRF52840 负责接收功率源并通过 BLE 发送快照，Edge 关联本人的活动数据。Python 工具可在没有硬件时运行合成骑行和协议回放。
