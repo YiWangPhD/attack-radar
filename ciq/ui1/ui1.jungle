@@ -1,0 +1,8 @@
+project.manifest = manifest.xml
+base.sourcePath = source;tests
+base.resourcePath = common
+edge840.resourcePath = common;launcher/35;56x43
+edge850.resourcePath = common;launcher/56;92x76
+edge1040.resourcePath = common;launcher/40;44x56
+edge1050.resourcePath = common;launcher/68;72x96
+edge1060.resourcePath = common;launcher/62;72x96

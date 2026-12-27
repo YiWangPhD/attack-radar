@@ -4,6 +4,8 @@
 
 [Edge 触屏骑行界面设计](docs/edge-ui.md) · 机型分组、骑手行数与 60 秒功率图
 
+[UI1 独立演示与安装说明](docs/ui1.md) · 16 页自动轮播，每页 5 秒，无需接收板
+
 [12 种骑行行为图标与配字设计说明](docs/edge-behavior-icons.html) · 下载 HTML 后用浏览器打开，可单独转发
 
 **v0.6.0-alpha.2 · M5-C 头像演示与 Confirmation 离线娱乐提醒**

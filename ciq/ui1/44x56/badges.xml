@@ -1,0 +1,14 @@
+<drawables>
+    <bitmap id="Badge01" filename="01.png"/>
+    <bitmap id="Badge02" filename="02.png"/>
+    <bitmap id="Badge03" filename="03.png"/>
+    <bitmap id="Badge04" filename="04.png"/>
+    <bitmap id="Badge05" filename="05.png"/>
+    <bitmap id="Badge06" filename="06.png"/>
+    <bitmap id="Badge07" filename="07.png"/>
+    <bitmap id="Badge08" filename="08.png"/>
+    <bitmap id="Badge09" filename="09.png"/>
+    <bitmap id="Badge10" filename="10.png"/>
+    <bitmap id="Badge11" filename="11.png"/>
+    <bitmap id="Badge12" filename="12.png"/>
+</drawables>
