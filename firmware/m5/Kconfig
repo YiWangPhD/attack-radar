@@ -29,3 +29,19 @@ config RADAR_FOURTEEN
 config RADAR_OPEN
     bool "M8.3 universal receiver"
     depends on RADAR_FOURTEEN && !BT_SMP
+
+config RADAR_RECYCLE
+    bool "M9.1 dynamic power meter channels"
+    depends on RADAR_OPEN
+
+config RADAR_BEHAVIOR
+    bool "M9.2 per-source behavior and event detection"
+    depends on RADAR_RECYCLE
+
+config RADAR_RANKING
+    bool "M9.3 event-first Top 6 and group averages"
+    depends on RADAR_BEHAVIOR
+
+config RADAR_BLE_V5
+    bool "M9.4 BLE v5 ranked snapshots at 2 Hz"
+    depends on RADAR_RANKING

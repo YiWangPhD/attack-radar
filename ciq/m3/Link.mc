@@ -58,8 +58,8 @@ class Link extends BluetoothLowEnergy.BleDelegate {
     const STATUS=Ble.longToUuid(0x2fe89325f44c49d1L,0x9a7db84970d97812L);
     const DATA=Ble.longToUuid(0x2fe89326f44c49d1L,0x9a7db84970d97812L);
     const TARGET=0x41520301;
-    var frames=new Frames(), device=null, phase="Off", since=0, reconnects=0;
-    var history=new LocalHistory();
+    var frames, device=null, phase="Off", since=0, reconnects=0;
+    var history, receiverVersion=4, remember=!DEMO;
     var resubscribed=false;
     var receivers=null, offlineSince=null;
     function universal() { return RADAR_NAME.equals("*"); }
@@ -72,6 +72,7 @@ class Link extends BluetoothLowEnergy.BleDelegate {
     var registered=false, stopping=false;
     function initialize() {
         BleDelegate.initialize();
+        configureReceiver(self);
         if (universal()) { receivers=new ReceiverList(); }
     }
     function setPhase(p) { phase=p; since=System.getTimer(); }
@@ -235,7 +236,10 @@ class Link extends BluetoothLowEnergy.BleDelegate {
     }
     function onCharacteristicRead(c as Characteristic, status as Status, value as ByteArray?) as Void {
         if (!current(c) || !phase.equals("Read") || !STATUS.equals(c.getUuid())) { return; }
-        if (status!=Ble.STATUS_SUCCESS || !verifyStatus(value) || (universal() && frames.version!=4)) {
+        statusRead(status==Ble.STATUS_SUCCESS,value);
+    }
+    function statusRead(success,value) {
+        if (!success || !verifyStatus(value) || (universal() && frames.version!=receiverVersion)) {
             drop("Wrong"); return;
         }
         try { setPhase("Status"); subscribe(STATUS); } catch (e) { drop("Retry"); }
@@ -243,10 +247,13 @@ class Link extends BluetoothLowEnergy.BleDelegate {
     function onDescriptorWrite(desc as Descriptor, status as Status) as Void {
         var c=desc.getCharacteristic();
         if (!current(c)) { return; }
-        if (status!=Ble.STATUS_SUCCESS) { drop("Retry"); return; }
-        if (phase.equals("Status") && STATUS.equals(c.getUuid())) {
+        subscribed(c.getUuid(),status==Ble.STATUS_SUCCESS);
+    }
+    function subscribed(uuid,success) {
+        if (!success) { drop("Retry"); return; }
+        if (phase.equals("Status") && STATUS.equals(uuid)) {
             try { setPhase("Notify"); subscribe(DATA); } catch (e) { drop("Retry"); }
-        } else if (phase.equals("Notify") && DATA.equals(c.getUuid())) {
+        } else if (phase.equals("Notify") && DATA.equals(uuid)) {
             setPhase("Stream"); reconnects++;
         }
     }
@@ -260,7 +267,7 @@ class Link extends BluetoothLowEnergy.BleDelegate {
                 receivers.manual=false;
                 if (!receivers.selected.equals(receivers.saved)) {
                     receivers.saved=receivers.selected;
-                    if (!DEMO) {
+                    if (remember) {
                         try { Toybox.Application.Storage.setValue("receiver83",receivers.saved); }
                         catch(e) { System.println("Receiver preference not saved"); }
                     }

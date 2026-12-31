@@ -15,6 +15,19 @@
 #define DYNAMIC IS_ENABLED(CONFIG_RADAR_DISCOVERY)
 BUILD_ASSERT(CONFIG_ANT_TOTAL_CHANNELS_ALLOCATED >= METER_LIMIT+1);
 static struct discovery roster;
+#ifdef CONFIG_RADAR_RECYCLE
+#include "recycle.h"
+static struct pool channels;
+static char slot_role[METER_LIMIT];
+#endif
+#ifdef CONFIG_RADAR_BEHAVIOR
+#include "behavior_board.h"
+static struct m9_board behavior;
+#endif
+#ifdef CONFIG_RADAR_RANKING
+#include "ranking.h"
+static struct m9_ranking ranking;
+#endif
 
 static struct radar radar;
 static struct k_spinlock lock;
@@ -41,11 +54,21 @@ static void radio_event(ant_evt_t *e)
             if (size>=17 && e->message.ANT_MESSAGE_stExtMesgBF.bANTRssi && x[4]==RSSI_DBM_TYPE)
                 p.rssi=(int8_t)x[5];
             memcpy(p.data,e->message.ANT_MESSAGE_aucPayload,8);
+#ifdef CONFIG_RADAR_BEHAVIOR
+            m9_receive(&behavior,&channels,&radar,e->channel-1,&p);
+#elif defined(CONFIG_RADAR_RECYCLE)
+            receive_meter(&channels,&radar,e->channel-1,&p);
+#else
             struct meter *m=&radar.m[e->channel-1];
             if (same_key(m->key,p.key)) ingest(&radar,&p);
             else m->conflict=true;
+#endif
         } else if (DYNAMIC) {
+#ifdef CONFIG_RADAR_RECYCLE
+            observe_meter(&channels,&radar,p.key,p.ms);
+#else
             discover(&roster,&radar,p.key);
+#endif
         } else if (radar.bound && p.key.type==11 && p.key.num) {
             for (int i=0;i<METER_LIMIT;i++) {
                 struct meter *m=&radar.m[i];
@@ -106,6 +129,31 @@ static int configure_meters(struct identity a,struct identity b)
 }
 
 // Channel programming must run outside the ANT callback and the spinlock.
+#ifdef CONFIG_RADAR_RECYCLE
+static void service_pool(void)
+{
+    k_spinlock_key_t guard=k_spin_lock(&lock);
+    struct change c=next_change(&channels,&radar,k_uptime_get());
+    k_spin_unlock(&lock,guard);
+    if (!c.source) return;
+    uint8_t n=c.slot+1, state=0;
+    bool error=ant_channel_status_get(n,&state)!=0, done=false;
+    state &= STATUS_CHANNEL_STATE_MASK;
+    if (!error && c.op==OPENING) {
+        error=state!=STATUS_ASSIGNED_CHANNEL ||
+            ant_channel_id_set(n,c.key.num,c.key.type,c.key.tx) || ant_channel_open(n);
+        done=!error;
+    } else if (!error && state==STATUS_ASSIGNED_CHANNEL) {
+        done=true;
+    } else if (!error && !c.poll_only) {
+        // Close is asynchronous. Only a later status poll can release the slot.
+        error=state<STATUS_SEARCHING_CHANNEL || ant_channel_close(n)!=0;
+    }
+    guard=k_spin_lock(&lock);
+    complete_change(&channels,&radar,c,k_uptime_get(),done,error);
+    k_spin_unlock(&lock,guard);
+}
+#else
 static int open_discovered(void)
 {
     k_spinlock_key_t guard=k_spin_lock(&lock);
@@ -118,6 +166,7 @@ static int open_discovered(void)
     roster.opened=n;
     return 0;
 }
+#endif
 
 static void receive(const struct device *usb, void *ctx)
 {
@@ -171,8 +220,11 @@ static int elapsed_ms(int64_t end,int64_t t)
 static void print_meter(const struct frame *f,unsigned i)
 {
     const struct bucket *b=&f->b[i];
-    // Opened slots and approved identities are immutable for this session.
+#ifdef CONFIG_RADAR_RECYCLE
+    char role=slot_role[i];
+#else
     char role=i>=roster.opened?'-':roster.automatic?'P':'A'+member(&roster,roster.pending[i]);
+#endif
     printk(" d%u=%c,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
         i+1,role,b->rx,b->page,b->rx16,b->rx16?b->event16:-1,
         b->rx16?b->raw_w:-1,b->rx16?b->raw_rpm:-1,b->raw_zero,b->new_zero,
@@ -192,8 +244,12 @@ int main(void)
     start_automatic(&roster,&radar);
 #endif
     do { session=sys_rand32_get(); } while (!session);
+#ifdef CONFIG_RADAR_BLE_V5
+    v5_status(info,session);
+#else
     encode_status(info,session,LIVE);
     if (IS_ENABLED(CONFIG_RADAR_MAP)) info[0]=MAP_VERSION;
+#endif
     if (!LIVE) bind_pair(&radar,(struct identity){1,11,5},(struct identity){2,11,5});
     int ant=DEMO?0:start_scan();
 #ifdef CONFIG_RADAR_OPEN
@@ -204,6 +260,12 @@ int main(void)
     if (!ble) ble=secure_init();
 #endif
     int64_t next=k_uptime_get()+1000;
+#ifdef CONFIG_RADAR_BLE_V5
+    const int64_t origin=next-1000;
+#endif
+#ifdef CONFIG_RADAR_RANKING
+    bool half_done=false, rank_ok=!ant;
+#endif
     uint32_t seq=0;
     for (;;) {
         char line[48];
@@ -239,9 +301,40 @@ int main(void)
                 }
             }
         }
+#ifdef CONFIG_RADAR_RECYCLE
+        if (!ant) service_pool();
+#else
         if (DYNAMIC && radar.bound && !ant && roster.opened<roster.count) ant=open_discovered();
+#endif
         int64_t now=k_uptime_get();
         if (now<next) {
+#ifdef CONFIG_RADAR_BEHAVIOR
+            static int64_t analysis_due;
+#ifdef CONFIG_RADAR_RANKING
+            bool half=!half_done && now>=next-500;
+            if (half) analysis_due=now;
+#endif
+            if (now>=analysis_due) {
+                k_spinlock_key_t g=k_spin_lock(&lock);
+                struct m9_inbox *pending=m9_take(&behavior,&channels,&radar);
+                now=k_uptime_get();
+#ifdef CONFIG_RADAR_RANKING
+                if (half) m9_capture(&ranking,&radar,&channels,now,rank_ok && !atomic_get(&closed));
+#endif
+                k_spin_unlock(&lock,g);
+                m9_process(&behavior,pending,NULL,now);
+#ifdef CONFIG_RADAR_RANKING
+                if (half) {
+                    m9_rank(&ranking,&radar,&behavior);
+#ifdef CONFIG_RADAR_BLE_V5
+                    if (!ble) v5_publish(&ranking.group,origin);
+#endif
+                    half_done=true;
+                }
+#endif
+                analysis_due=now+20;
+            }
+#endif
             if (!ble && radar.bound) radio_step(now,NULL,false,0);
             k_msleep(2);
             continue;
@@ -251,8 +344,21 @@ int main(void)
             && (state&STATUS_CHANNEL_STATE_MASK)==STATUS_SEARCHING_CHANNEL);
         if (LIVE && radar.bound) {
             for (int i=0;i<METER_LIMIT;i++) {
+#ifdef CONFIG_RADAR_RECYCLE
+                k_spinlock_key_t read_guard=k_spin_lock(&lock);
+                enum lease_state phase=channels.slots[i].state;
+                k_spin_unlock(&lock,read_guard);
+                if (phase!=TRACKING && phase!=LOST) continue;
+                if (ant_channel_status_get(i+1,&ch[i])) continue;
+                if ((ch[i]&STATUS_CHANNEL_STATE_MASK)<STATUS_SEARCHING_CHANNEL) {
+                    k_spinlock_key_t g=k_spin_lock(&lock);
+                    channels.slots[i].state=CLOSING;
+                    k_spin_unlock(&lock,g);
+                }
+#else
                 if (DYNAMIC && (unsigned)i>=roster.opened) continue;
                 if (ant_channel_status_get(i+1,&ch[i]) || ch[i]<STATUS_SEARCHING_CHANNEL) ok=false;
+#endif
             }
         }
         k_spinlock_key_t guard=k_spin_lock(&lock);
@@ -260,15 +366,47 @@ int main(void)
         if (!LIVE) simulate(&radar,now,seq);
         if (now-next>=1000) radar.incomplete=true;
         next=now-next>=1000?now+1000:next+1000;
+#ifdef CONFIG_RADAR_RECYCLE
+#ifdef CONFIG_RADAR_BEHAVIOR
+        bool incomplete=radar.incomplete || !ok;
+#endif
+        const struct frame *f=finish_pool(&channels,&radar,now,ok);
+#ifdef CONFIG_RADAR_BEHAVIOR
+        struct m9_inbox *batch=m9_take(&behavior,&channels,&radar);
+#ifdef CONFIG_RADAR_RANKING
+        rank_ok=ok;
+        half_done=false;
+        m9_capture(&ranking,&radar,&channels,now,!incomplete);
+#endif
+        if (incomplete) {
+            for (unsigned i=0;i<METER_LIMIT;i++) batch[i].bad=true;
+        }
+#endif
+        unsigned waiting=channels.waiting;
+        for (unsigned i=0;i<METER_LIMIT;i++) slot_role[i]="-OPLC"[channels.slots[i].state];
+#else
         const struct frame *f=radar.bound?finish_second(&radar,now,ok):NULL;
+#endif
         k_spin_unlock(&lock,guard);
+#ifdef CONFIG_RADAR_BEHAVIOR
+        m9_process(&behavior,batch,f,now);
+#ifdef CONFIG_RADAR_RANKING
+        m9_rank(&ranking,&radar,&behavior);
+#ifdef CONFIG_RADAR_BLE_V5
+        if (!ble) v5_publish(&ranking.group,origin);
+#endif
+#endif
+#endif
         if (!ble && f) radio_step(now,f,ok,seq);
         uint32_t dtr=0;
         if (console) uart_line_ctrl_get(usb,UART_LINE_CTRL_DTR,&dtr);
         if (dtr) {
+#ifdef CONFIG_RADAR_BLE_V5
+            uint32_t sent=atomic_get(&tx_sent), errors=atomic_get(&tx_errors);
+#endif
             printk("AR M5 part=%x id=%08x%08x vtor=%08x seq=%u ms=%u mode=%s ant=%d state=%u ok=%d ble=%d sid=%u bound=%d link=%d sub=%d sent=%u err=%u ch=%u/%u counts=%d/%d/%d",
                 NRF_FICR->INFO.PART,NRF_FICR->DEVICEID[1],NRF_FICR->DEVICEID[0],
-                SCB->VTOR,seq,(uint32_t)now,IS_ENABLED(CONFIG_RADAR_OPEN)?"M83":IS_ENABLED(CONFIG_BT_APP_PASSKEY)?"M82":METER_LIMIT==14?"M81":IS_ENABLED(CONFIG_RADAR_STANDALONE)?"M8":DYNAMIC?(METER_LIMIT==4?"M72":"M7"):LIVE?"LIVE":DEMO?"DEMO":"COEX",
+                SCB->VTOR,seq,(uint32_t)now,IS_ENABLED(CONFIG_RADAR_BLE_V5)?"M94":IS_ENABLED(CONFIG_RADAR_RANKING)?"M93":IS_ENABLED(CONFIG_RADAR_BEHAVIOR)?"M92":IS_ENABLED(CONFIG_RADAR_RECYCLE)?"M91":IS_ENABLED(CONFIG_RADAR_OPEN)?"M83":IS_ENABLED(CONFIG_BT_APP_PASSKEY)?"M82":METER_LIMIT==14?"M81":IS_ENABLED(CONFIG_RADAR_STANDALONE)?"M8":DYNAMIC?(METER_LIMIT==4?"M72":"M7"):LIVE?"LIVE":DEMO?"DEMO":"COEX",
                 ant,state,ok,ble,session,radar.bound,(int)atomic_get(&linked),
                 (int)atomic_get(&subscribed),sent,errors,ch[0],ch[1],
                 f?f->visible:-1,f && !DYNAMIC?f->peers:-1,f?f->valid:-1);
@@ -278,6 +416,23 @@ int main(void)
             printk(" extra=%u",ch[2]);
             for (unsigned i=3;i<METER_LIMIT;i++) printk("/%u",ch[i]);
             printk(" auto=%u",METER_LIMIT);
+#ifdef CONFIG_RADAR_RECYCLE
+            printk(" wait=%u freed=%u failures=%u ids=",waiting,channels.released,channels.failures);
+            for (unsigned i=0;i<METER_LIMIT;i++) printk("%s%u",i?"/":"",channels.slots[i].source);
+#ifdef CONFIG_RADAR_BEHAVIOR
+            printk(" badges=");
+            for (unsigned i=0;i<METER_LIMIT;i++) printk("%s%u",i?"/":"",behavior.badge[i]);
+#ifdef CONFIG_RADAR_RANKING
+            const struct m9_group *group=&ranking.group;
+            printk(" avg=%u/%u/%u valid=%u events=%u top=",group->watts,group->mean,
+                   group->rpm,group->valid,group->events);
+            for (unsigned i=0;i<M9_TOP;i++) printk("%s%u",i?"/":"",group->top[i].source);
+#ifdef CONFIG_RADAR_BLE_V5
+            printk(" replaced=%u",(uint32_t)atomic_get(&tx_replaced));
+#endif
+#endif
+#endif
+#endif
 #ifdef CONFIG_BT_APP_PASSKEY
             bool saved=false;
             if (!ble) bt_foreach_bond(BT_ID_DEFAULT,found_bond,&saved);

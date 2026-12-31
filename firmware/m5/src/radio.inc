@@ -9,7 +9,11 @@ static uint8_t info[12];
 static atomic_t advertise = ATOMIC_INIT(1);
 static atomic_t subscribed, status_pending;
 static uint16_t session;
+#ifndef CONFIG_RADAR_BLE_V5
 static uint32_t sent, errors;
+#else
+static void v5_subscription(bool enabled);
+#endif
 static atomic_t linked;
 
 #ifdef CONFIG_BT_APP_PASSKEY
@@ -72,7 +76,11 @@ static void enable_status(const struct bt_gatt_attr *attr, uint16_t v)
 }
 static void enable_frames(const struct bt_gatt_attr *attr, uint16_t v)
 {
+#ifdef CONFIG_RADAR_BLE_V5
+    v5_subscription(v==BT_GATT_CCC_NOTIFY);
+#else
     atomic_set(&subscribed, v == BT_GATT_CCC_NOTIFY);
+#endif
 }
 BT_GATT_SERVICE_DEFINE(gatt_radar,
     BT_GATT_PRIMARY_SERVICE(BT_UUID_DECLARE_128(AR_SERVICE)),
@@ -88,13 +96,20 @@ static const struct bt_data ad[] = {
     BT_DATA_BYTES(BT_DATA_UUID128_ALL, AR_SERVICE),
     BT_DATA(BT_DATA_NAME_COMPLETE, RADAR_TAG, sizeof(RADAR_TAG)-1)
 };
+#ifdef CONFIG_RADAR_BLE_V5
+#include "send_v5.inc"
+#endif
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
 #ifdef CONFIG_BT_APP_PASSKEY
     atomic_clear(&authenticated);
 #endif
     atomic_clear(&linked);
+#ifdef CONFIG_RADAR_BLE_V5
+    v5_subscription(false);
+#else
     atomic_clear(&subscribed);
+#endif
     atomic_clear(&status_pending);
     atomic_set(&advertise, 1);
 }
@@ -114,10 +129,13 @@ BT_CONN_CB_DEFINE(callbacks) = {
 
 static void radio_step(int64_t now, const struct frame *f, bool healthy, uint16_t seq)
 {
-    static int64_t retry, pace;
+    static int64_t retry;
+#ifndef CONFIG_RADAR_BLE_V5
+    static int64_t pace;
     static uint16_t sending;
     static uint8_t index, total;
     static uint8_t body[BODY_SIZE];
+#endif
     if (atomic_get(&advertise) && now >= retry) {
         atomic_clear(&advertise);
         if (bt_le_adv_start(BT_LE_ADV_CONN_FAST_1, ad, ARRAY_SIZE(ad), NULL, 0)) {
@@ -135,6 +153,9 @@ static void radio_step(int64_t now, const struct frame *f, bool healthy, uint16_
         return;
     }
 #endif
+#ifdef CONFIG_RADAR_BLE_V5
+    if (atomic_get(&status_pending)) k_work_schedule(&v5_work,K_NO_WAIT);
+#else
     if (atomic_cas(&status_pending, 1, 0)) {
         bt_gatt_notify(NULL, &gatt_radar.attrs[2], info, sizeof(info));
     }
@@ -160,4 +181,5 @@ static void radio_step(int64_t now, const struct frame *f, bool healthy, uint16_
         }
         pace = now + 15;
     }
+#endif
 }

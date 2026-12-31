@@ -42,6 +42,9 @@ struct meter {
 };
 struct frame {
     int64_t end;
+#ifdef CONFIG_RADAR_RANKING
+    bool incomplete;
+#endif
     int visible, peers, valid, mask;
     struct bucket b[METER_LIMIT];
     int64_t last[METER_LIMIT], stamp[METER_LIMIT][3];
@@ -101,7 +104,9 @@ static inline void ingest(struct radar *r,const struct packet *p)
     if (m->conflict) return;
     struct bucket *b=&m->current;
     if (b->rx>=255) { r->incomplete=true; return; }
+#ifndef CONFIG_RADAR_RECYCLE
     if (p->ms-m->last>=WINDOW_MS) m->event=-1;
+#endif
     m->last=p->ms;
     b->rx++;
     b->page=p->data[0];
@@ -141,6 +146,9 @@ static inline struct frame *finish_second(struct radar *r,int64_t end,bool healt
     memset(f,0,sizeof(*f));
     f->end=end;
     bool complete=r->bound && healthy && !r->incomplete;
+#ifdef CONFIG_RADAR_RANKING
+    f->incomplete=!complete;
+#endif
     r->incomplete=false;
     for (int i=0;i<METER_LIMIT;i++) {
         struct meter *m=&r->m[i];

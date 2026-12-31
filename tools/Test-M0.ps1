@@ -67,10 +67,20 @@ try {
         if ($M3 -and $version -ne 'M3') { throw 'M3 firmware expected' }
         if ($M4Command -and $version -ne 'M4') { throw 'M4 firmware expected' }
         if ($version -eq 'M5') {
-            if ($extra -match '^ mode=M8[123] ') {
-                $pattern='^( mode=M8[123] .+ bound=1 .+) extra=\d(?:/\d){11} auto=14'
+            if ($extra -match '^ mode=M(?:8[123]|9[1234]) ') {
+                $pattern='^( mode=M(?:8[123]|9[1234]) .+ bound=1 .+) extra=\d(?:/\d){11} auto=14'
                 if ($extra.StartsWith(' mode=M82 ')) { $pattern+=' saved=[01] auth=[01]' }
-                foreach ($slot in 1..14) { $pattern+=" d$slot=[P-](?:,-?\d+){19}" }
+                $roles='[P-]'
+                if ($extra.StartsWith(' mode=M9')) {
+                    $pattern+=' wait=\d+ freed=\d+ failures=\d+ ids=\d+(?:/\d+){13}'
+                    if ($extra -match '^ mode=M9[234] ') { $pattern+=' badges=\d+(?:/\d+){13}' }
+                    if ($extra -match '^ mode=M9[34] ') {
+                        $pattern+=' avg=\d+/\d+/\d+ valid=\d+ events=\d+ top=\d+(?:/\d+){5}'
+                    }
+                    if ($extra.StartsWith(' mode=M94 ')) { $pattern+=' replaced=\d+' }
+                    $roles='[OPLC-]'
+                }
+                foreach ($slot in 1..14) { $pattern+=" d$slot=$roles(?:,-?\d+){19}" }
                 if ($extra -notmatch ($pattern+'$')) { throw 'Invalid fourteen-channel status' }
                 $extra=$Matches[1]
             }
@@ -91,7 +101,7 @@ try {
             if ($extra -match '^( mode=M7 [^\r\n]+) d1=[AB-](,-?\d+){19} d2=[AB-](,-?\d+){19}$') {
                 $extra=$Matches[1]
             }
-            if ($extra -notmatch '^ mode=(COEX|DEMO|LIVE|M7|M72|M8|M81|M82|M83) ant=\d+ state=\d+ ok=[01] ble=-?\d+ sid=[1-9]\d* bound=[01] link=[01] sub=[01] sent=\d+ err=\d+ ch=\d/\d counts=-?\d+/-?\d+/-?\d+$') { throw 'Invalid M5 status' }
+            if ($extra -notmatch '^ mode=(COEX|DEMO|LIVE|M7|M72|M8|M81|M82|M83|M91|M92|M93|M94) ant=\d+ state=\d+ ok=[01] ble=-?\d+ sid=[1-9]\d* bound=[01] link=[01] sub=[01] sent=\d+ err=\d+ ch=\d/\d counts=-?\d+/-?\d+/-?\d+$') { throw 'Invalid M5 status' }
         } elseif ($version -eq 'M4') {
             if ($extra -notmatch '^ ant=(\d+) state=(\d+) ok=([01]) sid=([1-9]\d*) bound=[01]( |$)') { throw 'Invalid M4 status' }
             if ($M4Command -and $Matches[3] -ne '1') { throw 'ANT scan not healthy' }

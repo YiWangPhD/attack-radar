@@ -1,0 +1,4 @@
+project.manifest = manifest.xml
+base.sourcePath = source;../m96/source;tests;../m90/demo/Vectors.mc;../m95/source;../ui1/source;../m90/source;../m3/Link.mc
+base.resourcePath = common
+edge840.resourcePath = common;../ui1/launcher/35;../ui1/56x43

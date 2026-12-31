@@ -52,6 +52,8 @@ class RadarTable {
     var width, height, chart, limit, top, pitch, idEnd, wStart, rpmStart;
     var maxW;
     var missingLabels=0;
+    // Optional live connection indicator, independent of individual ANT signal strength.
+    var connected=null;
     var cached as Array;
     var loaded as Array;
     function initialize() {
@@ -128,7 +130,16 @@ class RadarTable {
     function header(dc,title) {
         var band=top*54/100;
         rect(dc,0,0,width,band,INK);
-        text(dc,0,width*60/100,band/2,band,"ATTACK RADAR",WHITE,3);
+        var inset=0;
+        if (connected!=null) {
+            var unit=width/100;
+            inset=unit*11;
+            for (var j=0;j<4;j++) {
+                var rise=(j+1)*band/8;
+                rect(dc,unit*(2+j*2),band*3/4-rise,unit,rise,connected ? 0x66F2CE : 0x7991A2);
+            }
+        }
+        text(dc,inset,width*60/100,band/2,band,"ATTACK RADAR",WHITE,3);
         text(dc,width*60/100,width,band/2,band,title,0x66F2CE,3);
         var h=top-band, cy=band+h/2;
         rect(dc,0,band,width,h,0xE5EBF0);
@@ -164,7 +175,7 @@ class RadarTable {
         var color=INK;
         if (n==0) { bg=0xE6F1FF; color=BLUE; }
         if (n==1) { bg=0xDDF5EF; color=TEAL; }
-        if (r.behavior==5) { bg=0xFFF1E8; color=0xC7420C; }
+        if (r.behavior==5 && n>=2) { bg=0xFFF1E8; color=0xC7420C; }
         if (r.reception!=NORMAL) { bg=0xFFF2B8; }
         rect(dc,0,y,width,pitch,bg);
         rect(dc,0,y+pitch-1,width,1,n==1 ? 0x8297AA : 0xBDC9D4);

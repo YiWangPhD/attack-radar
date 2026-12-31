@@ -6,6 +6,11 @@ import Toybox.Graphics;
 import Toybox.System;
 import Toybox.WatchUi;
 
+function configureReceiver(link) {
+    link.frames=new Frames();
+    link.history=new LocalHistory();
+}
+
 class BridgeApp extends Application.AppBase {
     var link;
     function initialize() { AppBase.initialize(); }
