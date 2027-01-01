@@ -106,7 +106,7 @@ static inline uint16_t minute_watts(const struct radar *r,unsigned slot)
         const struct bucket *b=&f->b[slot];
 #ifdef CONFIG_RADAR_RANKING
         // A conflict on a different channel invalidates v4 counts, not this measurement.
-        if (f->incomplete || !b->n[0] || (b->quality&CONFLICT)) continue;
+        if (f->incomplete || !b->n[0] || (b->quality&(CONFLICT|OFFLINE))) continue;
 #else
         if (f->visible<0 || !b->n[0] || (b->quality&CONFLICT)) continue;
 #endif

@@ -99,4 +99,30 @@ static void availability(void)
     puts("PASS conflict isolation, stale exclusion and empty group");
 }
 
-int main(void) { full_group(); blend(); availability(); return 0; }
+static void freshness(void)
+{
+    prepare(2);
+    reading(0,50,900,90);
+    reading(1,1900,0,80);
+    board.badge[0]=M9_SPRINT;
+    reading(0,1990,65535,90);
+    assert(run(2049)->valid==2);
+    const struct m9_group *g=run(2050);
+    assert(g->tracked==2 && g->valid==1 && !g->events && g->watts==0);
+    reading(0,2100,300,90);
+    assert(run(2100)->valid==2);
+    prepare(14);
+    for (int i=0;i<14;i++) { pool.slots[i].opened=10000; reading(i,20000,100,80); }
+    m9_malformed(&board,&radar,0);
+    assert(run(20100)->valid==13 && !radar.incomplete);
+    const struct frame *fr=finish_pool(&pool,&radar,20200,true);
+    m9_process(&board,m9_take(&board,&pool,&radar),fr,20200);
+    assert(!board.lanes[0].count && board.lanes[1].count==1);
+    assert(minute_watts(&radar,0)==M9_NO_W && minute_watts(&radar,1)==100);
+    assert(pool.slots[0].state==TRACKING);
+    reading(0,20300,0,80);
+    assert(run(20300)->valid==14);
+    puts("PASS stale power, valid zero, isolated malformed channel and recovery");
+}
+
+int main(void) { freshness(); full_group(); blend(); availability(); return 0; }

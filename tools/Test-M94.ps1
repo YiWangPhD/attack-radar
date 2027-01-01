@@ -14,4 +14,8 @@ try {
     }
     "PASS v5 Status + $($fixtures.frames.Count) frames, $($actual.Count-1) notifications byte-identical to M90"
     'PASS 500 ms slots, skipped slot, wrap, pending replacement and abort'
+    uv run --offline --no-project --with ziglang==0.14.1 python -m ziglang cc -Wall -Werror tests/m910_recovery.c -o build/m910_recovery.exe
+    if ($LASTEXITCODE) { throw 'Recovery test compile failed' }
+    & ./build/m910_recovery.exe
+    if ($LASTEXITCODE) { throw 'Recovery regression failed' }
 } finally { Pop-Location }

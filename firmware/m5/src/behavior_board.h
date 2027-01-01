@@ -14,13 +14,23 @@ struct m9_board {
     struct m9_lane lanes[METER_LIMIT];
     struct m9_inbox inbox[2][METER_LIMIT];
     unsigned writing;
+    uint32_t malformed[METER_LIMIT];
     uint8_t badge[METER_LIMIT];
 };
+
+// Quarantine just this slot until its bucket rolls over. Do not refresh RF age.
+static inline void m9_malformed(struct m9_board *b,struct radar *r,unsigned i)
+{
+    b->malformed[i]++;
+    r->m[i].current.quality|=OFFLINE;
+    r->m[i].quarantined=true;
+}
 
 static inline void m9_receive(struct m9_board *b,struct pool *pool,struct radar *r,
                               unsigned i,const struct packet *p)
 {
     struct meter *m=&r->m[i];
+    if (m->current.quality&OFFLINE) return;
     unsigned before=m->current.n[0];
     receive_meter(pool,r,i,p);
     if (m->current.n[0]==before) return;
@@ -36,6 +46,7 @@ static inline struct m9_inbox *m9_take(struct m9_board *b,const struct pool *poo
     b->writing^=1;
     for (int i=0;i<METER_LIMIT;i++) {
         const struct lease *s=&pool->slots[i];
+        if (r->m[i].current.quality&OFFLINE) batch[i].bad=true;
         batch[i].source=s->state==TRACKING && !r->m[i].conflict?s->source:0;
     }
     return batch;
@@ -53,6 +64,7 @@ static inline void m9_process(struct m9_board *b,struct m9_inbox *batch,
     for (int i=0;i<METER_LIMIT;i++) {
         struct m9_lane *l=&b->lanes[i];
         struct m9_inbox *q=&batch[i];
+        if (f && (f->b[i].quality&OFFLINE)) q->bad=true;
         if (l->source!=q->source || q->bad) m9_reset(l,q->source);
         if (q->source && !q->bad) {
             for (int j=0;j<q->n;j++) m9_power(l,q->data[j]);

@@ -69,7 +69,7 @@ class Link extends BluetoothLowEnergy.BleDelegate {
         if (secure()) { return name!=null && RADAR_NAME.equals(name); }
         return !IS_M5 || name==null || name.equals("") || name.equals("AR-M5");
     }
-    var registered=false, stopping=false;
+    var registered=false, stopping=false, attempts=0;
     function initialize() {
         BleDelegate.initialize();
         configureReceiver(self);
@@ -77,23 +77,31 @@ class Link extends BluetoothLowEnergy.BleDelegate {
     }
     function setPhase(p) { phase=p; since=System.getTimer(); }
     function begin() {
+        if (stopping || registered || attempts>=3) { return; }
+        attempts++;
+        setPhase("Init");
         try {
             if (universal()) {
                 var saved=Toybox.Application.Storage.getValue("receiver83");
                 if (receivers.accepts(saved)) { receivers.saved=saved; }
                 offlineSince=System.getTimer();
             }
-            setPhase("Init");
-            Ble.setDelegate(self);
-            Ble.registerProfile({:uuid=>SERVICE, :characteristics=>[
-                {:uuid=>STATUS,:descriptors=>[Ble.cccdUuid()]},
-                {:uuid=>DATA,:descriptors=>[Ble.cccdUuid()]}]});
-        } catch (e) { setPhase("Config"); }
+            requestProfile();
+        } catch (e) { registrationFailed(); }
+    }
+    function registrationFailed() {
+        setPhase(attempts>=3 ? "Reload BLE" : "Config");
+    }
+    function requestProfile() {
+        Ble.setDelegate(self);
+        Ble.registerProfile({:uuid=>SERVICE, :characteristics=>[
+            {:uuid=>STATUS,:descriptors=>[Ble.cccdUuid()]},
+            {:uuid=>DATA,:descriptors=>[Ble.cccdUuid()]}]});
     }
     function onProfileRegister(uuid as Uuid, status as Status) as Void {
-        if (stopping || !uuid.equals(SERVICE)) { return; }
+        if (stopping || registered || !uuid.equals(SERVICE)) { return; }
         registered=status==Ble.STATUS_SUCCESS;
-        if (registered) { scan(); } else { setPhase("Config"); }
+        if (registered) { scan(); } else if (phase.equals("Init")) { registrationFailed(); }
     }
     function scan() {
         try {
@@ -118,7 +126,12 @@ class Link extends BluetoothLowEnergy.BleDelegate {
         frames.tick(now);
         if (!frames.validNow) { history.matched=null; }
         var elapsed=now-since;
-        if (stopping || !registered) { return; }
+        if (stopping) { return; }
+        if (!registered) {
+            if (phase.equals("Init") && elapsed>=15000) { registrationFailed(); }
+            else if (phase.equals("Config") && elapsed>=3000*attempts) { begin(); }
+            return;
+        }
         if (phase.equals("Reconnect")) {
             if (elapsed>=30000) { drop("Retry"); }
         } else if (phase.equals("Bond")) {

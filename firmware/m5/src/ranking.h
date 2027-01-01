@@ -1,7 +1,7 @@
 #pragma once
 #include "behavior_board.h"
 
-enum { M9_TOP=6 };
+enum { M9_TOP=6, M9_LIVE_MS=2000 };
 
 struct m9_row {
     struct identity key;
@@ -14,7 +14,7 @@ struct m9_group {
     int64_t ms;
     uint16_t watts, mean;
     uint8_t rpm, tracked, valid, events, count;
-    bool healthy;
+    bool healthy, scan_down;
     struct m9_row top[M9_TOP];
 };
 struct m9_ranking {
@@ -40,12 +40,12 @@ static inline void m9_capture(struct m9_ranking *rank,const struct radar *r,
         x->source=0;
         if (s->state!=TRACKING && s->state!=LOST) continue;
         g->tracked++;
-        if (!g->healthy || s->state!=TRACKING || m->conflict || m->stamp[0]<0 ||
-            now-m->stamp[0]>=WINDOW_MS || now<m->stamp[0]) continue;
+        if (!g->healthy || s->state!=TRACKING || m->conflict || m->quarantined || m->stamp[0]<0 ||
+            now-m->stamp[0]>=M9_LIVE_MS || now<m->stamp[0]) continue;
         *x=(struct m9_row){.source=s->source,.key=m->key,.watts=m->value[0],
                            .mean=M9_NO_W,.rpm=M9_NO_C,.rssi=256};
-        if (m->last>=0 && now-m->last>=2000) x->reception=1;
-        if (m->stamp[1]>=0 && now-m->stamp[1]<WINDOW_MS) x->rpm=m->value[1];
+        if (now-m->stamp[0]>=1500) x->reception=1;
+        if (m->stamp[1]>=0 && now>=m->stamp[1] && now-m->stamp[1]<M9_LIVE_MS) x->rpm=m->value[1];
         if (m->stamp[2]>=0 && now-m->stamp[2]<WINDOW_MS) x->rssi=m->value[2];
     }
 }

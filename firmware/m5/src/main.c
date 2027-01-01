@@ -45,7 +45,11 @@ static void radio_event(ant_evt_t *e)
     uint8_t size=e->message.ANT_MESSAGE_ucSize;
     k_spinlock_key_t key=k_spin_lock(&lock);
     if (size<14 || !e->message.ANT_MESSAGE_stExtMesgBF.bANTDeviceID) {
+#ifdef CONFIG_RADAR_BEHAVIOR
+        if (e->channel) m9_malformed(&behavior,&radar,e->channel-1);
+#else
         if (e->channel) radar.incomplete=true;
+#endif
 
     } else {
         const uint8_t *x=e->message.ANT_MESSAGE_aucExtData;
@@ -103,7 +107,13 @@ static int start_scan(void)
         if (ant_channel_init(&ch)) return 5;
         if (ant_search_init(&search)) return 6;
     }
-    return ant_channel_open(0)?7:0;
+    if (!ant_channel_open(0)) return 0;
+#ifdef CONFIG_RADAR_RANKING
+    atomic_set(&closed,1); // Configured, retry open in the main loop.
+    return 0;
+#else
+    return 7;
+#endif
 }
 
 // Only reprogram an assigned, closed channel. A close completes asynchronously.
@@ -234,6 +244,19 @@ static void print_meter(const struct frame *f,unsigned i)
 }
 #endif
 
+#ifdef CONFIG_RADAR_RANKING
+// Keep the one-shot guard across a warm reset. Never reinitialize a partial stack in place.
+static __noinit volatile uint32_t boot_retry;
+#ifdef CONFIG_RADAR_BLE_V5
+static void publish_ranking(int64_t origin)
+{
+    ranking.group.scan_down=atomic_get(&closed)!=0;
+    v5_publish(&ranking.group,origin);
+}
+#endif
+#include "scan_recovery.inc"
+#endif
+
 int main(void)
 {
     const struct device *usb=DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
@@ -258,6 +281,15 @@ int main(void)
     int ble=bt_enable(NULL);
 #ifdef CONFIG_BT_APP_PASSKEY
     if (!ble) ble=secure_init();
+#endif
+#ifdef CONFIG_RADAR_RANKING
+    if (!ant && !ble) boot_retry=0;
+    else if (boot_retry!=0x41523939u) {
+        boot_retry=0x41523939u;
+        printk("AR init ant=%d ble=%d retry once\n",ant,ble);
+        k_msleep(2000);
+        sys_reboot(SYS_REBOOT_WARM);
+    }
 #endif
     int64_t next=k_uptime_get()+1000;
 #ifdef CONFIG_RADAR_BLE_V5
@@ -319,7 +351,7 @@ int main(void)
                 struct m9_inbox *pending=m9_take(&behavior,&channels,&radar);
                 now=k_uptime_get();
 #ifdef CONFIG_RADAR_RANKING
-                if (half) m9_capture(&ranking,&radar,&channels,now,rank_ok && !atomic_get(&closed));
+                if (half) m9_capture(&ranking,&radar,&channels,now,rank_ok);
 #endif
                 k_spin_unlock(&lock,g);
                 m9_process(&behavior,pending,NULL,now);
@@ -327,7 +359,7 @@ int main(void)
                 if (half) {
                     m9_rank(&ranking,&radar,&behavior);
 #ifdef CONFIG_RADAR_BLE_V5
-                    if (!ble) v5_publish(&ranking.group,origin);
+                    if (!ble) publish_ranking(origin);
 #endif
                     half_done=true;
                 }
@@ -340,8 +372,13 @@ int main(void)
             continue;
         }
         uint8_t state=0, ch[METER_LIMIT]={0};
+#ifdef CONFIG_RADAR_RANKING
+        if (!DEMO && !ant) check_scan(now,&state);
+        bool ok=DEMO || !ant;
+#else
         bool ok=DEMO || (!ant && !atomic_get(&closed) && !ant_channel_status_get(0,&state)
             && (state&STATUS_CHANNEL_STATE_MASK)==STATUS_SEARCHING_CHANNEL);
+#endif
         if (LIVE && radar.bound) {
             for (int i=0;i<METER_LIMIT;i++) {
 #ifdef CONFIG_RADAR_RECYCLE
@@ -373,6 +410,8 @@ int main(void)
         const struct frame *f=finish_pool(&channels,&radar,now,ok);
 #ifdef CONFIG_RADAR_BEHAVIOR
         struct m9_inbox *batch=m9_take(&behavior,&channels,&radar);
+        uint32_t malformed[METER_LIMIT];
+        memcpy(malformed,behavior.malformed,sizeof malformed);
 #ifdef CONFIG_RADAR_RANKING
         rank_ok=ok;
         half_done=false;
@@ -393,7 +432,7 @@ int main(void)
 #ifdef CONFIG_RADAR_RANKING
         m9_rank(&ranking,&radar,&behavior);
 #ifdef CONFIG_RADAR_BLE_V5
-        if (!ble) v5_publish(&ranking.group,origin);
+        if (!ble) publish_ranking(origin);
 #endif
 #endif
 #endif
@@ -420,6 +459,8 @@ int main(void)
             printk(" wait=%u freed=%u failures=%u ids=",waiting,channels.released,channels.failures);
             for (unsigned i=0;i<METER_LIMIT;i++) printk("%s%u",i?"/":"",channels.slots[i].source);
 #ifdef CONFIG_RADAR_BEHAVIOR
+            printk(" malformed=");
+            for (unsigned i=0;i<METER_LIMIT;i++) printk("%s%u",i?"/":"",malformed[i]);
             printk(" badges=");
             for (unsigned i=0;i<METER_LIMIT;i++) printk("%s%u",i?"/":"",behavior.badge[i]);
 #ifdef CONFIG_RADAR_RANKING
@@ -428,7 +469,9 @@ int main(void)
                    group->rpm,group->valid,group->events);
             for (unsigned i=0;i<M9_TOP;i++) printk("%s%u",i?"/":"",group->top[i].source);
 #ifdef CONFIG_RADAR_BLE_V5
-            printk(" replaced=%u",(uint32_t)atomic_get(&tx_replaced));
+            printk(" replaced=%u expired=%u retries=%u scanDown=%d opens=%u",
+                   (uint32_t)atomic_get(&tx_replaced),(uint32_t)atomic_get(&tx_expired),
+                   (uint32_t)atomic_get(&tx_retries),(int)atomic_get(&closed),scan_attempts);
 #endif
 #endif
 #endif

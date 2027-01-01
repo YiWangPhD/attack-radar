@@ -76,6 +76,7 @@ class DisplayAdapter {
         selfRow.behavior=badge;
         var title=!healthy ? "OFF" : (matches>1 || number==null || number<=0 || number>=65535 ? "MAP?" : "M9 "+frame.valid+"/"+frame.tracked);
         if (healthy && frame.events>6) { title="EV "+frame.events; }
+        if (healthy && g[11]==1) { title="NO SCAN"; }
         return new DisplaySnapshot(title,selfRow,group,peers);
     }
 }

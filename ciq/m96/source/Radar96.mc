@@ -31,6 +31,7 @@ class Dashboard96 extends LiveField {
             table.connected=(b.flags&1)!=0;
             var title=b.valid+" LIVE";
             if (!table.connected) { title="OFF"; }
+            else if (s.heading.equals("NO SCAN")) { title="NO SCAN"; }
             else if (b.events>6) { title=b.events+" EVENTS"; }
             else if (s.heading.equals("MAP?")) { title="MAP?"; }
             table.paint(dc,new DisplaySnapshot(title,s.localRider,s.average,s.peers));

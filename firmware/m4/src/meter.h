@@ -37,7 +37,7 @@ struct meter {
     struct identity key;
     int64_t last, stamp[3];
     int value[3], event;
-    bool conflict;
+    bool conflict, quarantined;
     struct bucket current;
 };
 struct frame {
@@ -103,7 +103,15 @@ static inline void ingest(struct radar *r,const struct packet *p)
     if (!same_key(m->key,p->key)) m->conflict=true;
     if (m->conflict) return;
     struct bucket *b=&m->current;
-    if (b->rx>=255) { r->incomplete=true; return; }
+    if (b->rx>=255) {
+#ifdef CONFIG_RADAR_BEHAVIOR
+        b->quality|=OFFLINE;
+        m->quarantined=true;
+#else
+        r->incomplete=true;
+#endif
+        return;
+    }
 #ifndef CONFIG_RADAR_RECYCLE
     if (p->ms-m->last>=WINDOW_MS) m->event=-1;
 #endif
@@ -136,7 +144,7 @@ static inline void ingest(struct radar *r,const struct packet *p)
 #ifdef CONFIG_RADAR_DISCOVERY
     b->new_zero+=w==0;
 #endif
-    if (w!=65535) metric(m,0,w,p->ms); else b->quality|=BAD_W;
+    if (w!=65535) { metric(m,0,w,p->ms); m->quarantined=false; } else b->quality|=BAD_W;
     if (rpm!=255) metric(m,1,rpm,p->ms); else b->quality|=BAD_RPM;
     if (w!=65535 || rpm!=255) b->samples++;
 }

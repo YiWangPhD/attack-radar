@@ -42,6 +42,7 @@ class CheckField extends Dashboard96 {
         if (!link.phase.equals("Stream") || !stats.fresh(now) || link.history.matched==null) { return; }
         var band=table.top*54/100;
         var line="R"+stats.received+" L"+stats.skipped+" D"+(now-stats.arrival)+" G"+stats.gapSeconds;
+        if (link.history.matched.heading.equals("NO SCAN")) { line="NO SCAN"; }
         table.rect(dc,0,0,table.width,band,INK);
         table.text(dc,0,table.width,band/2,band,line,(stats.latest.flags&1)!=0 ? MINT : 0xFF9955,3);
     }

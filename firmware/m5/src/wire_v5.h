@@ -6,6 +6,7 @@ enum { V5_VERSION=5, V5_PARTS=M9_TOP+2, V5_PACKET=20, V5_PERIOD_MS=500, V5_PACE_
 struct v5_frame {
     uint8_t part[V5_PARTS][V5_PACKET];
     uint8_t total;
+    int64_t captured; // Local uptime only, never serialized.
 };
 
 // Slot 1 at 500 ms is sequence 0. A missed slot leaves a sequence gap.
@@ -43,7 +44,7 @@ static inline void v5_encode(struct v5_frame *out,const struct m9_group *g,
     le32(h+10,(uint32_t)(g->ms/1000));
     uint8_t *avg=out->part[1]+6;
     le16(avg,g->watts); le16(avg+2,g->mean);
-    avg[4]=g->rpm; avg[5]=g->healthy?0:2;
+    avg[4]=g->rpm; avg[5]=g->healthy?g->scan_down:2;
     for (unsigned i=0;i<g->count;i++) {
         const struct m9_row *x=&g->top[i];
         uint8_t *p=out->part[i+2]+6;

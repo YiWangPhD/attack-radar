@@ -20,6 +20,12 @@ function dashboardCycle(logger) {
         var t=1000+i*4000;
         link.history.sample(t,1001,250,91);
         var packets=M90Vectors.packets(cases[i]) as Array<ByteArray>;
+        // Advance the synthetic board clock with the simulated arrival clock.
+        var ms=60000+t;
+        for (var b=0;b<4;b++) {
+            packets[0][8+b]=(ms>>(8*b))&255;
+            packets[0][16+b]=((ms/1000)>>(8*b))&255;
+        }
         for (var j=0;j<packets.size();j++) { link.receivePacket(packets[j],t); }
         field.drawLive(dc,t);
         Test.assert(table.connected && table.missingLabels==0);

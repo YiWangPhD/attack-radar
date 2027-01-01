@@ -30,6 +30,49 @@ class OfflineLink extends Link {
 }
 
 (:test)
+class RegistrationLink extends Link {
+    var requests=0;
+    function initialize() { Link.initialize(); }
+    function requestProfile() { requests++; }
+    function scan() { setPhase("Scan"); }
+}
+
+(:test)
+function retryRegistration(logger) {
+    var l=new RegistrationLink();
+    l.begin();
+    l.poll(l.since+14999);
+    Test.assert(l.requests==1 && l.phase.equals("Init"));
+    l.poll(l.since+15000);
+    l.poll(l.since+3000);
+    Test.assert(l.requests==2);
+    l.registrationFailed();
+    l.poll(l.since+6000);
+    l.poll(l.since+15000);
+    l.poll(l.since+60000);
+    Test.assert(l.requests==3 && l.phase.equals("Reload BLE"));
+    l.onProfileRegister(l.SERVICE,Toybox.BluetoothLowEnergy.STATUS_SUCCESS);
+    Test.assert(l.registered && l.phase.equals("Scan"));
+    return true;
+}
+
+(:test)
+function frameAge(logger) {
+    var l=new OfflineLink();
+    l.connectV5();
+    l.inject(0,1000);
+    l.inject(1,2000); // 500 ms behind the established board clock
+    Test.assert(l.frames.arrival==1000);
+    l.inject(2,2100);
+    Test.assert(l.frames.arrival==2100 && !l.frames.fresh(3500));
+    var p=M90Vectors.packets(3) as Array;
+    l.receivePacket(p[0],2500);
+    for (var i=1;i<p.size();i++) { l.receivePacket(p[i],3000); }
+    Test.assert(l.frames.arrival==2100);
+    return true;
+}
+
+(:test)
 function chooseReceiver(logger) {
     var l=new OfflineLink(), list=l.receivers;
     list.observe("AR111111",100,-70,null);
